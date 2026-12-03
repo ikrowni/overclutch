@@ -5,14 +5,26 @@
       "name": "Rocket League movement",
       "description": "Tight wall dashes, wave dash, half flip, speed flips (left, right and stick-picked) and the horse dash.",
       "file": "rl-movement.ocmacro",
-      "macros": 8
+      "macros": 8,
+      "version": "1.0",
+      "author": "Overclutch",
+      "category": "Sports game",
+      "risk": "high",
+      "min_app": "1.0",
+      "sha256": "912b9a63fb1531105b1b58b0e4e99604417c0535f7faba4d46c664bfd281239b"
     },
     {
       "id": "rl-flicks",
       "name": "Rocket League flicks",
       "description": "2-stage Breezi, Mawkzy and Musty flicks plus speed-flip zaps both ways.",
       "file": "rl-flicks.ocmacro",
-      "macros": 5
+      "macros": 5,
+      "version": "1.0",
+      "author": "Overclutch",
+      "category": "Sports game",
+      "risk": "high",
+      "min_app": "1.0",
+      "sha256": "47be6224599638db3bd68f580ae0297da5539a59a00758abc02dc7b4e19fd08f"
     }
   ]
 }

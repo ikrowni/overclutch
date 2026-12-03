@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "games": [
+    {"name": "Rocket League", "exes": ["RocketLeague.exe"], "tier": "high",
+     "summary": "Easy Anti-Cheat is required online, and RLCS rules ban macros that automate actions. Offline, training and LAN play started without anti-cheat are not affected.",
+     "source": "https://www.rocketleague.com/news/easy-anti-cheat-comes-to-rocket-league-on-pc-today"},
+    {"name": "Counter-Strike 2", "exes": ["cs2.exe"], "tier": "banned",
+     "summary": "Valve kicks players on its servers for automated movement inputs.",
+     "source": "https://www.pcgamer.com/games/fps/valve-says-weve-decided-to-draw-a-clear-line-and-bans-snap-tap-keyboard-automation-from-counter-strike-2"},
+    {"name": "Fortnite", "exes": ["FortniteClient-Win64-Shipping.exe"], "tier": "high",
+     "summary": "Epic lists devices that give a competitive advantage as grounds for a cheating ban.",
+     "source": "https://www.fortnite.com/news/fortnite-anti-cheat-update-february-27-2025?lang=en-US"},
+    {"name": "Call of Duty", "exes": ["cod.exe"], "tier": "high",
+     "summary": "Activision acts against input devices and scripts that automate play.",
+     "source": "https://www.callofduty.com/uk/en/blog/2026/06/call-of-duty-black-ops-7-warzone-ricochet-anti-cheat-season-04"},
+    {"name": "World of Warcraft", "exes": ["Wow.exe", "WowClassic.exe"], "tier": "high",
+     "summary": "Blizzard expects one key press to do one action and bans input broadcasting.",
+     "source": "https://news.blizzard.com/en-us/article/23558957/policy-update-for-input-broadcasting-software"},
+    {"name": "Path of Exile", "exes": ["PathOfExile.exe", "PathOfExileSteam.exe", "PathOfExile_x64.exe", "PathOfExile_x64Steam.exe"], "tier": "high",
+     "summary": "Anything that does more than one action per key press should be avoided.",
+     "source": "https://pathofexile.com/forum/view-thread/2077975/page/7"},
+    {"name": "Old School RuneScape", "exes": ["osclient.exe", "RuneLite.exe"], "tier": "high",
+     "summary": "Jagex publishes a list of macro features that are not allowed.",
+     "source": "https://legal.jagex.com/docs/rules/macro-and-client-features-not-permitted"}
+  ]
+}

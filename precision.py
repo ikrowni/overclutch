@@ -60,6 +60,17 @@ class StopToken:
     def is_set(self):
         return self._flag
 
+    def wait(self, ms=None):
+        """Sleep until stopped (or `ms` passes) without spinning. True if stopped."""
+        if ms is not None:
+            return not wait_until(now_ns() + int(ms * 1e6), self, spin=0)
+        while not self._flag:
+            if self._h:
+                kernel32.WaitForSingleObject(self._h, 1000)
+            else:
+                time.sleep(0.01)
+        return True
+
     def set(self):
         self._flag = True
         if self._h:
@@ -97,19 +108,20 @@ def _timer():
     return t
 
 
-def wait_until(deadline, stop=None):
+def wait_until(deadline, stop=None, spin=None):
     """Block until perf_counter_ns() reaches `deadline`. False if `stop` was set (returns at once, mid-wait)."""
     t = None
+    spin = SPIN_NS if spin is None else spin
     while True:
         if stop is not None and stop.is_set():
             return False
         rem = deadline - now_ns()
-        if rem <= SPIN_NS:
+        if rem <= spin:
             break
         t = t or _timer()
-        t.due.value = -max(1, (rem - SPIN_NS) // 100)
+        t.due.value = -max(1, (rem - spin) // 100)
         if not t.h or not kernel32.SetWaitableTimer(t.h, ctypes.byref(t.due), 0, None, None, False):
-            time.sleep(min(rem - SPIN_NS, 5_000_000) / 1e9)
+            time.sleep(min(rem - spin, 5_000_000) / 1e9)
         elif stop is not None and stop._h:
             kernel32.WaitForMultipleObjects(2, (wt.HANDLE * 2)(stop._h, t.h), False, 0xFFFFFFFF)
         else:

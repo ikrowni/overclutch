@@ -30,6 +30,9 @@ tk.Misc._register = tk.Misc.register = _unique_register
 from tkinter import filedialog
 import engine
 import precision
+import logic
+import pages2, pages3
+import registry
 import tray as traymod
 import updater
 import widgets as W
@@ -39,7 +42,7 @@ from widgets import (BG, SIDEBAR, CARD, CARD_HI, FIELD, LINE, LINE_HI, TEXT, MUT
                      TICK_MS, rrect, grad_rrect, key_color, hotkey_text, pretty_var, VAR_ORDER, bg_of, mix)
 
 APP_NAME = "Overclutch"
-APP_VERSION = "1.8"
+APP_VERSION = "3.0"
 HERE = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))  # bundled files when frozen
 DATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA", HERE), APP_NAME)
 OLD_DATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA", HERE), "GMA Rebuild")   # before the rename
@@ -85,15 +88,19 @@ def fmt_ms(ms):
 def default_panic_key(d):
     """F9, or the next F-key nothing in this library uses yet."""
     s, used = d["settings"], set()
-    for v in (s.get("master_toggle_key"), s.get("modifier_key")):
-        used.add(v)
+    used.add(s.get("master_toggle_key"))
+    for l in logic.layers_of(s):
+        used.update(l["keys"])
     used.update(s.get("record_hotkey") or [])
     for p in d["profiles"]:
         used.update((p.get("mappings") or {}).values())
     for m in d["macros"]:
         used.update(m.get("hotkey") or [])
-        used.update(st.get("key") for sk in ("stage1", "stage2") for st in m.get(sk) or [])
+        used.update(st.get("key") for st in logic.all_steps(m))
     return next(([k] for k in ("f9", "f10", "f11", "f7", "f6") if k not in used), [])
+
+
+GRIDS = (0, 30, 60, 64, 120, 128, 144, 240)
 
 
 def migrate(d):
@@ -111,9 +118,16 @@ def migrate(d):
     for k, v in (("close_to_tray", True), ("sound_cues", True), ("record_hotkey", ["ctrl", "shift", "r"]),
                  ("master_toggle_key", "f8"), ("stage2_window_ms", 100), ("humanize_variance_percent", 8),
                  ("stick_deadzone", 0.35), ("tray_hint_shown", False), ("modifier_key", None),
+                 ("layers", []), ("double_tap_ms", 250), ("debounce_ms", 0),
                  ("hold_threshold_ms", 200), ("check_updates", True), ("rumble", True),
                  ("macro_view", "list")):
         s.setdefault(k, v)
+    s["mods"] = {k: bool((s.get("mods") or {}).get(k)) for k, _, _ in pages3.MODS}
+    s["layers"] = [l for l in logic.layers_of(s)]      # the old single modifier button becomes a layer
+    s["modifier_key"] = None
+    for p in d["profiles"]:
+        p.setdefault("kind", "app" if p["id"] == "global" else "game")
+        p.setdefault("grid", 120)
     if "panic_key" not in s:
         s["panic_key"] = default_panic_key(d)
     s["listening"] = True
@@ -193,7 +207,7 @@ def tk_key_name(e):
     return k if k in engine.KEYS else None
 
 
-class App(tk.Tk):
+class App(pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
     def __init__(self, start_hidden=False):
         super().__init__()
         W.S = self.winfo_fpixels("1i") / 96.0
@@ -209,7 +223,9 @@ class App(tk.Tk):
         self.executor = engine.Executor(self.store, self.inputs, log=lambda m: self.events.put(("log", m)),
                                         on_toggle=lambda v: self.events.put(("toggled", v)),
                                         on_panic=lambda n: self.events.put(("panic", n)),
-                                        on_blocked=lambda exe: self.events.put(("blocked", exe)))
+                                        on_blocked=lambda exe: self.events.put(("blocked", exe)),
+                                        on_fire=self._fired)
+        self.executor.sticks.start()
         self.inputs.on_press.append(lambda n: self.events.put(("press", n)))
         self.log_lines = []
         self._blocked_warned = set()
@@ -234,6 +250,8 @@ class App(tk.Tk):
         self._hist, self._restoring = {}, False
         _save = self.store.save
         self.store.save = lambda: (_save(), self._track_edit())
+        self.init_phase2()
+        self.init_phase3()
         self._build()
         for seq in ("<Control-z>", "<Control-Z>", "<Control-y>", "<Control-Y>"):
             self.bind_all(seq, self._undo_key, add="+")
@@ -299,6 +317,23 @@ class App(tk.Tk):
             pass
 
     # ------------------------------------------------------------------ layout
+    @staticmethod
+    def _here():
+        return HERE
+
+    @staticmethod
+    def _data_dir():
+        return DATA_DIR
+
+    def show_nav(self):
+        """Put the sidebar entries in order, leaving out the ones switched off in Settings."""
+        s = self.store.data["settings"]
+        for n in self.nav.values():
+            n.pack_forget()
+        for k, n in self.nav.items():
+            if k not in ("practice", "desktop") or s.get("show_" + k, True):
+                n.pack(fill="x", pady=1)
+
     def _build(self):
         self.side = tk.Frame(self, bg=SIDEBAR, width=px(264))
         self.side.pack(side="left", fill="y")
@@ -319,10 +354,11 @@ class App(tk.Tk):
 
         self.nav = {}
         for key, text, icon in (("macros", "Macros", "macros"), ("profiles", "Games & Apps", "game"),
-                                ("timing", "Timing", "timing"), ("settings", "Settings", "settings")):
+                                ("timing", "Timing", "timing"), ("practice", "Practice", "play"),
+                                ("desktop", "Desktop", "layers"), ("settings", "Settings", "settings")):
             n = NavItem(s, text, ICONS[icon], lambda k=key: self.go(k))
-            n.pack(fill="x", pady=1)
             self.nav[key] = n
+        self.show_nav()
 
         foot = tk.Frame(s, bg=SIDEBAR)
         foot.pack(side="bottom", fill="x")
@@ -362,6 +398,8 @@ class App(tk.Tk):
     def go(self, view, **kw):
         if self.rec:
             return
+        if view != "practice":
+            self._prac_stop(False)
         self.store.save()
         self.view = view
         for k, n in self.nav.items():
@@ -372,7 +410,7 @@ class App(tk.Tk):
         self.cards, self.live_chips, self.stick_meter, self.scroll = {}, [], None, None
         self.live_pads = []
         self.log_box = None
-        self.lab_ui = None
+        self.lab_ui = self.prac_ui = self.clip_ui = None
         if view != "editor":
             self.editing = None
         getattr(self, "page_" + view)(**kw)
@@ -428,7 +466,8 @@ class App(tk.Tk):
         add = Btn(head, "Add  \u25be", None, None, "secondary")
         add.command = lambda: W.popup_menu(add, [("Record a macro", lambda: self.start_recording()),
                                                  ("Import a file…", self.import_macros),
-                                                 ("Browse packs…", self.browse_packs)], align_right=True)
+                                                 ("Browse packs…", self.browse_packs)] + (
+            [("Describe a macro…", self.describe_macro)] if self.mod("ai") else []), align_right=True)
         add.pack(side="right", anchor="s", padx=(px(8), 0))
         sb = tk.Frame(head, bg=FIELD, highlightthickness=1, highlightbackground=LINE, highlightcolor=VIOLET)
         sb.pack(side="right", anchor="s", padx=px(10), ipady=px(6))
@@ -499,7 +538,8 @@ class App(tk.Tk):
         if f == "2-Stage":
             return m["type"] == "staged"
         if f == "Repeat":
-            return bool(m.get("stage1_repeat_while_held") or m.get("stage2_repeat_while_held"))
+            return bool(m.get("stage1_repeat_while_held") or m.get("stage2_repeat_while_held") or
+                        logic.mode_of(m) == "toggle")
         return True
 
     def _group(self, m):
@@ -578,12 +618,18 @@ class App(tk.Tk):
             out.append(("Hotkey clash", "rose"))
         if with_profile:
             out.append((self.pname(m.get("profile")), "gray"))
-        if m.get("layer") == "mod":
-            out.append(("Alternate", "teal"))
-        if engine.trigger_of(m) != "press":
-            out.append(("On tap" if engine.trigger_of(m) == "tap" else "On hold", "blue"))
+        lay = logic.layer_by_id(self.store.data["settings"], m.get("layer"))
+        if (m.get("layer") or "base") != "base":
+            out.append((lay["name"] if lay else "No layer", "teal" if lay else "rose"))
+        if logic.trigger_of(m) != "press":
+            out.append((next(n for n, v in logic.TRIGGERS if v == logic.trigger_of(m)), "blue"))
+        mode = logic.mode_of(m)
+        if mode in ("toggle", "latch", "sequence"):
+            out.append(({"toggle": "On / off", "latch": "Hold lock", "sequence": "Sequence"}[mode], "violet"))
         if m["type"] == "staged":
             out.append(("2-Stage", "violet"))
+        if m["type"] in ("flow", "script"):
+            out.append((logic.SHORT_MODES[m["type"]], "violet"))
         if m["type"] == "conditional":
             out.append(("Stick L / R", "teal"))
         if m.get("stage1_repeat_while_held") or m.get("stage2_repeat_while_held"):
@@ -595,11 +641,16 @@ class App(tk.Tk):
     def _macro_stats(self, m):
         dv = self.store.data["delay_vars"]
         n, total = 0, 0
-        for sk in ("stage1", "stage2"):
+        for sk, _ in logic.lanes_of(m):
             st = m.get(sk) or []
             n += len(st)
             total += compute_bars(st, dv)[2]
         return n, total
+
+    @staticmethod
+    def _no_steps(m):
+        return {"conditional": "Conditional · picks left/right by stick", "flow": "Flow · plays blocks",
+                "script": "Script · Lua"}.get(m["type"], "No steps yet")
 
     def make_card(self, parent, m):
         b = Box(parent, fill=CARD, outline=LINE, radius=16, pad=16, width=px(290))
@@ -613,14 +664,14 @@ class App(tk.Tk):
         bd = self._badges(m, with_profile=self.profile_filter == "all" and m.get("profile") != "rocket_league")
         if bd:
             Badges(i, bd).pack(anchor="w", pady=(px(8), 0))
-        steps = (m.get("stage1") or []) + (m.get("stage2") or [])
-        MiniTimeline(i, steps, self.store.data["delay_vars"], width=10, height=40).pack(fill="x", pady=px(12))
+        steps = logic.all_steps(m)
+        MiniTimeline(i, steps, self.store.data["delay_vars"], width=10, height=40, empty=self._no_steps(m)).pack(fill="x", pady=px(12))
         foot = tk.Frame(i, bg=CARD)
         foot.pack(fill="x")
         chip = HotkeyChip(foot, self._shown_hotkey(m), "No hotkey assigned")
         chip.pack(side="left")
         self.live_chips.append(chip)
-        if m["type"] != "conditional":
+        if m["type"] not in ("conditional", "flow", "script"):
             n, total = self._macro_stats(m)
             label(foot, f"{n} steps  ·  {fmt_ms(total)}", F["small"], DIM).pack(side="right")
         self.cards[m["id"]] = {"box": b, "hover": False}
@@ -651,7 +702,7 @@ class App(tk.Tk):
         tg = Toggle(inner, m.get("enabled"), lambda v, m=m: self.set_enabled(m, v, rerender=True))
         tg.pack(side="right")
         stat = None
-        if m["type"] != "conditional":
+        if m["type"] not in ("conditional", "flow", "script"):
             n, total = self._macro_stats(m)
             stat = label(inner, fmt_ms(total), F["mono"], DIM, width=8, anchor="e")
             stat.pack(side="right", padx=(0, px(18)))
@@ -767,12 +818,14 @@ class App(tk.Tk):
         W.Tooltip(rb, "Redo  (Ctrl+Y)")
         more = Btn(bar, "", W.MORE, None, "ghost")
         more.command = lambda: W.popup_menu(more, [
-            ("Check timing", lambda: self.check_timing(m)), ("Export…", lambda: self.export_macro(m)),
+            ("Timing tools…", lambda: self.timing_tools(m)), ("Check timing", lambda: self.check_timing(m)),
+            ("Explain in words…", lambda: self.explain_macro(m)), (None, None), ("Export…", lambda: self.export_macro(m)),
+            ("Export to AutoHotkey…", lambda: self.export_ahk(m)),
             ("Duplicate", lambda: self.duplicate(m)), (None, None), ("!Delete macro", lambda: self.delete_macro(m))],
             align_right=True)
         more.pack(side="right")
-        W.Tooltip(more, "More: check timing, export, duplicate, delete")
-        if m["type"] != "conditional":
+        W.Tooltip(more, "More: timing tools, explain, export, duplicate, delete")
+        if m["type"] not in ("conditional", "flow", "script"):
             Btn(bar, "Record steps", "", lambda: self.start_recording(m)).pack(side="right", padx=(px(8), 0))
         self.test_btn = Btn(bar, "Test in 3s", ICONS["play"], lambda: self.test(m), "primary", width=px(130))
         self.test_btn.pack(side="right", padx=(px(8), 0))
@@ -795,7 +848,7 @@ class App(tk.Tk):
         bd = self._badges(m)
         if bd:
             Badges(meta, bd).pack(side="left", padx=(0, px(10)))
-        if m["type"] != "conditional":
+        if m["type"] not in ("conditional", "flow", "script"):
             label(meta, f"{n} steps  ·  {fmt_ms(total)} total", F["body"], DIM).pack(side="left")
 
         panel = tk.Frame(body, bg=CARD, highlightthickness=1, highlightbackground=LINE)
@@ -823,39 +876,43 @@ class App(tk.Tk):
         Dropdown(r, m.get("profile", "global"), [(p["name"], p["id"]) for p in self.profiles()],
                  lambda v: self._set(m, "profile", v, reload=True), width=150, small=True).pack(side="left", fill="x")
         r = prop(2, "Hotkey")
-        chip = HotkeyChip(r, self._shown_hotkey(m), "None")
+        chip = HotkeyChip(r, m.get("hotkey"), "None")
         chip.pack(side="left")
         self.live_chips.append(chip)
         Btn(r, "", ICONS["close"], lambda: self._set_hotkey(m, []), "ghost", small=True).pack(side="right")
         Btn(r, "Assign", None, lambda: self.capture_hotkey(m), small=True).pack(side="right")
         lr = tk.Frame(r.master, bg=CARD)
         lr.pack(fill="x", pady=(px(10), 0))
-        mod = self.store.data["settings"].get("modifier_key")
-        alt = m.get("layer") == "mod"
-        Dropdown(lr, "mod" if alt else "base",
-                 [("Normal layer", "base"), ("Hold " + (hotkey_text(mod) if mod else "modifier…"), "mod")],
-                 lambda v: self._set_layer(m, v), width=132, small=True).pack(side="left")
-        cur = engine.trigger_of(m)
-        Dropdown(lr, cur, [("On press", "press"), ("On tap", "tap"), ("On hold", "hold")],
-                 lambda v: self._set(m, "trigger", v, reload=True), width=104, small=True).pack(
-            side="left", padx=(px(6), 0))
-        if cur != "press":
-            ms = self.store.data["settings"].get("hold_threshold_ms", 200)
+        st_ = self.store.data["settings"]
+        layers = logic.layers_of(st_)
+        cur = m.get("layer") or "base"
+        opts = [("Normal layer", "base")] + [(l["name"], l["id"]) for l in layers] + [("New layer…", "+")]
+        if logic.layer_of(m, st_) == "off":
+            opts.insert(1, ("Missing layer", cur))
+        Dropdown(lr, cur, opts, lambda v: self._set_layer(m, v), width=100, small=True).pack(
+            side="left", fill="x", expand=True)
+        trig = logic.trigger_of(m)
+        Dropdown(lr, trig, list(logic.TRIGGERS), lambda v: self._set(m, "trigger", v, reload=True), width=100,
+                 small=True).pack(side="left", padx=(px(6), 0), fill="x", expand=True)
+        hold, dbl = st_.get("hold_threshold_ms", 200), st_.get("double_tap_ms", 250)
+        help_ = {"tap": f"Runs when you let go within {hold} ms.", "hold": f"Runs after you hold it for {hold} ms.",
+                 "double": f"Runs on a second press within {dbl} ms. An \u201con tap\u201d macro on the same button "
+                           "then waits that long before it runs.",
+                 "release": "Runs when you let go of the button.",
+                 "both": "Runs on the press and again on the release, like a switch that clicks both ways."}.get(trig)
+        if help_:
             ic = label(lr, W.INFO, F["iconsm"], DIM, cursor="question_arrow")
             ic.pack(side="left", padx=(px(8), 0))
-            W.Tooltip(ic, (f"Runs when you let go within {ms} ms" if cur == "tap" else
-                           f"Runs after you hold the button for {ms} ms") +
-                      f". Pair it with an \u201con {'hold' if cur == 'tap' else 'tap'}\u201d macro on the same "
-                      "button. The time is in Settings \u2192 Tap / hold time.")
-        if alt and not mod:
-            label(r.master, "Pick a modifier button in Settings", F["small"], WARN).pack(anchor="w", pady=(px(6), 0))
+            W.Tooltip(ic, help_ + " Times are in Settings.")
+        if logic.layer_of(m, st_) == "off":
+            label(r.master, "Its layer doesn't exist, so it never runs", F["small"], WARN).pack(anchor="w",
+                                                                                               pady=(px(6), 0))
         r = prop(3, "Type")
         if m["type"] == "conditional":
             label(r, "Stick left / right", F["semi"]).pack(side="left")
         else:
-            for t, lab in (("simple", "Single"), ("staged", "2-Stage")):
-                Btn(r, lab, variant="chip", small=True, active=m["type"] == t,
-                    command=lambda t=t: self._set_type(m, t)).pack(side="left", padx=(0, px(6)))
+            Dropdown(r, logic.mode_of(m), self.mode_options(m), lambda v: self._set_mode(m, v), width=120,
+                     small=True, label_fn=logic.SHORT_MODES.get).pack(side="left", fill="x", expand=True)
         r = prop(4, "Humanize timing")
         var = self.store.data["settings"].get("humanize_variance_percent", 8)
         label(r, f"±{var}%", F["semi"], TEXT if m.get("humanize") else MUTED).pack(side="left")
@@ -865,16 +922,23 @@ class App(tk.Tk):
             self.tip(body, "Hotkey clash: " + ", ".join(self.conflicts[m["id"]]) + " uses the same hotkey in this "
                      "game. Both would fire together.", DANGER).pack(fill="x", pady=(0, px(14)))
         p = self.store.profile(m.get("profile"))
-        if p and p.get("exes"):
-            label(body, f"Only runs while {', '.join(p['exes'])} is the active window.", F["small"], DIM).pack(
+        if p and logic.scope_rank(p):
+            label(body, "Only runs while " + self._where(p) + " is in front.", F["small"], DIM).pack(
                 anchor="w", pady=(0, px(12)))
         if m["type"] == "conditional":
             self._conditional_panel(body, m)
             return
+        self.stage_boxes = {}
+        if m["type"] == "flow":
+            self._flow_panel(body, m)
+            return
+        if m["type"] == "script":
+            self._script_panel(body, m)
+            return
         self.stage_area = tk.Frame(body, bg=BG)
         self.stage_area.pack(fill="x")
         self.stage_boxes = {}
-        for sk in ("stage1", "stage2") if m["type"] == "staged" else ("stage1",):
+        for sk, _ in logic.lanes_of(m):
             holder = tk.Frame(self.stage_area, bg=BG)
             holder.pack(fill="x", pady=(0, px(14)))
             self.stage_boxes[sk] = holder
@@ -913,7 +977,7 @@ class App(tk.Tk):
         self.toast("Redone" if redo else "Undone", OK)
 
     def _undo_key(self, e):
-        if self.view != "editor" or isinstance(self.focus_get(), tk.Entry) or self.capture or self.key_capture:
+        if self.view != "editor" or isinstance(self.focus_get(), (tk.Entry, tk.Text)) or self.capture or self.key_capture:
             return
         self.undo(redo=e.keysym.lower() == "y" or bool(e.state & 0x1))
         return "break"
@@ -924,11 +988,23 @@ class App(tk.Tk):
         if reload:
             self.refresh()
 
-    def _set_type(self, m, t):
-        if t == "staged":
-            m.setdefault("stage2", [])
-            m.setdefault("stage2_repeat_while_held", False)
-        self._set(m, "type", t, reload=True)
+    def _set_mode(self, m, mode):
+        self.executor.stop_macro(m["id"])
+        logic.set_mode(m, mode)
+        self.store.save()
+        self.refresh()
+
+    def tick_ms(self, m):
+        """One game tick in this macro's game or app, in ms (0 = it has no tick grid)."""
+        hz = (self.store.profile(m.get("profile")) or {}).get("grid", 120)
+        return 1000 / hz if hz else 0
+
+    @staticmethod
+    def _where(p):
+        parts = [", ".join(p.get("exes") or []) or None,
+                 "a window titled " + " or ".join(p["titles"]) if p.get("titles") else None,
+                 "a " + " or ".join(p["classes"]) + " window" if p.get("classes") else None]
+        return " with ".join(x for x in parts if x)
 
     def _set_hotkey(self, m, hk):
         self._set(m, "hotkey", hk, reload=True)
@@ -938,26 +1014,232 @@ class App(tk.Tk):
         return engine.full_hotkey(m, self.store.data["settings"])
 
     def _set_layer(self, m, val):
-        if val == "mod" and not self.store.data["settings"].get("modifier_key"):
-            # no modifier chosen yet: pick one right here, then switch the macro over
-            return self.change_modifier(then=lambda: self._set(m, "layer", "mod", reload=True))
+        if val == "+":
+            self.refresh()
+            return self.new_layer(then=lambda l: self._set(m, "layer", l["id"], reload=True))
         self._set(m, "layer", val, reload=True)
 
-    def change_modifier(self, then=None):
+    def new_layer(self, then=None, name=None, mode="hold"):
         def save(hk):
-            mod = hk[0]
-            self.store.data["settings"]["modifier_key"] = mod
-            for x in self.store.data["macros"]:      # a macro bound to the modifier itself could never fire now
-                if x.get("hotkey") == [mod]:
-                    x["hotkey"] = []
+            l = {"id": f"l_{uuid.uuid4().hex[:6]}", "name": name or f"Layer {len(self._layers()) + 1}", "keys": hk,
+                 "mode": mode, "pass": False}
+            if not self._layer_keys_ok(hk, None):
+                return
+            self._layers().append(l)
+            self._free_keys(hk)
             self.store.save()
-            self.toast("Modifier set: " + hotkey_text(mod), OK)
-            if then:
-                then()
-            else:
+            then(l) if then else self.refresh()
+        self.capture_combo("New layer", "Press the button that switches to this layer, or hold two together. Pick "
+                           "something you don't use in game, like Back or a stick click.", save, max_keys=2)
+
+    def _layers(self):
+        return self.store.data["settings"].setdefault("layers", [])
+
+    def _layer_keys_ok(self, hk, own):
+        s = self.store.data["settings"]
+        if any(sorted(l["keys"]) == sorted(hk) and l["id"] != own for l in self._layers()):
+            self.toast("Another layer already uses that", WARN)
+        elif hk in ([s.get("master_toggle_key")], s.get("panic_key")):
+            self.toast("That's already your master or stop key", WARN)
+        else:
+            return True
+        return False
+
+    def _free_keys(self, hk):
+        """A macro bound to a layer's own keys could never fire: clear it."""
+        for x in self.store.data["macros"]:
+            if sorted(x.get("hotkey") or []) == sorted(hk):
+                x["hotkey"] = []
+
+    def _layer_rekey(self, l):
+        def save(hk):
+            if self._layer_keys_ok(hk, l["id"]):
+                l["keys"] = hk
+                self._free_keys(hk)
+                self.store.save()
                 self.refresh()
-        self.capture_combo("Modifier button", "Press the button you'll hold to switch to your alternate macros. "
-                           "Pick one you don't use in game, like Back or a stick click.", save, max_keys=1)
+        self.capture_combo("Layer button", f"Press the button for \u201c{l['name']}\u201d, or hold two together.",
+                           save, max_keys=2)
+
+    def _layer_delete(self, l):
+        used = [m for m in self.store.data["macros"] if m.get("layer") == l["id"]]
+
+        def yes():
+            self.store.backup("before-delete-layer")
+            for m in used:
+                m["layer"], m["enabled"] = "base", False
+                self.executor.stop_macro(m["id"])
+            self.store.data["settings"]["layers"] = [x for x in self._layers() if x["id"] != l["id"]]
+            self.store.save()
+            self.refresh()
+        self.confirm(f"Delete {l['name']}?", f"{len(used)} macro{'s' if len(used) != 1 else ''} on it move to the "
+                     "normal layer, switched off. A backup is saved first.", "Delete", yes)
+
+    def _one_hand(self, side):
+        """A one-shot layer on one stick click plus four starter macros for that hand, all switched off."""
+        left = side == "left"
+        names = ("dpad_up", "dpad_right", "dpad_down", "dpad_left") if left else ("y", "b", "a", "x")
+        key = "gamepad_l3" if left else "gamepad_r3"
+        if not self._layer_keys_ok([key], None):
+            return
+        self.store.backup("before-one-hand")
+        lid = f"l_{uuid.uuid4().hex[:6]}"
+        self._layers().append({"id": lid, "name": f"{side.capitalize()} hand", "keys": [key], "mode": "sticky",
+                               "pass": False})
+        self._free_keys([key])
+        for n, k in zip(names, ("space", "e", "r", "f")):
+            self.store.data["macros"].append({
+                "id": f"custom_{uuid.uuid4().hex[:8]}", "name": f"{side.capitalize()} hand: {pretty(k)}",
+                "type": "simple", "profile": "global", "enabled": False, "hotkey": ["gamepad_" + n], "layer": lid,
+                "humanize": False, "stage1": [{"type": "tap", "key": k, "hold_ms": 30}],
+                "stage1_repeat_while_held": False})
+        self.store.save()
+        self.refresh()
+        self.toast("Added a layer and 4 macros (switched off)", OK)
+
+    # ------------------------------------------------------------------ explain / timing tools
+    def explain_macro(self, m):
+        mp = self._mappings(m)
+        text = logic.explain(m, self.store.data, lambda k: pretty(k) + (f" ({pretty(mp[k])})" if k in mp else ""),
+                             hotkey_text)
+        top, i = self._modal(560)
+        label(i, "In words", F["h2"]).pack(anchor="w")
+        n = min(22, text.count("\n") + 2)
+        t = tk.Text(i, bg=FIELD, fg=TEXT, relief="flat", font=F["body"], bd=0, height=n, width=64, wrap="word",
+                    padx=px(12), pady=px(10), highlightthickness=1, highlightbackground=LINE, spacing1=px(2))
+        t.insert("1.0", text)
+        t.configure(state="disabled")
+        t.pack(fill="both", expand=True, pady=(px(10), px(16)))
+        r = tk.Frame(i, bg="#17181b")
+        r.pack(fill="x")
+
+        def copy_():
+            self.clipboard_clear()
+            self.clipboard_append(text)
+            self.toast("Copied", OK)
+        Btn(r, "Copy", ICONS["copy"], copy_, "primary").pack(side="right")
+        Btn(r, "Close", None, top.destroy, "ghost").pack(side="right", padx=px(8))
+        return text
+
+    def timing_tools(self, m):
+        lanes = [(t, sk) for sk, t in logic.lanes_of(m) if m.get(sk)]
+        if not lanes:
+            return self.toast("No steps to change", WARN)
+        dv = self.store.data["delay_vars"]
+        tick = self.tick_ms(m)
+        st = {"lane": lanes[0][1], "tool": "quantize", "strength": 1.0, "grid": round(tick or 1000 / 120, 4),
+              "pct": 100, "first": 1, "last": 0, "key": None, "ms": 0, "gap": 20}
+        top, i = self._modal(620)
+        label(i, "Timing tools", F["h2"]).pack(anchor="w")
+        row = tk.Frame(i, bg="#17181b")
+        row.pack(fill="x", pady=(px(10), 0))
+        if len(lanes) > 1:
+            Dropdown(row, st["lane"], lanes, lambda v: (st.update(lane=v, last=0, first=1, key=None), build()),
+                     width=140, small=True).pack(side="left", padx=(0, px(8)))
+        tools = [("Snap to grid", "quantize"), ("Change speed", "scale"), ("Shift one key", "shift"),
+                 ("Remove chatter", "chatter"), ("Merge overlaps", "merge")]
+        Dropdown(row, "quantize", tools, lambda v: (st.update(tool=v), build()), width=160, small=True).pack(
+            side="left")
+        opts = tk.Frame(i, bg="#17181b", height=px(40))
+        opts.pack(fill="x", pady=(px(10), px(6)))
+        about = label(i, "", F["small"], DIM, wraplength=px(560), justify="left")
+        about.pack(anchor="w")
+        prev = tk.Frame(i, bg="#17181b")
+        prev.pack(fill="x", pady=(px(10), 0))
+        summary = label(i, "", F["small"], MUTED)
+        summary.pack(anchor="w", pady=(px(6), px(14)))
+        r = tk.Frame(i, bg="#17181b")
+        r.pack(fill="x")
+
+        def result():
+            steps, tool = m[st["lane"]], st["tool"]
+            if tool == "quantize":
+                return logic.quantize(steps, dv, st["grid"], st["strength"])
+            if tool == "scale":
+                return logic.scale(steps, dv, st["pct"] / 100, max(0, st["first"] - 1),
+                                   (st["last"] or len(steps)) - 1)
+            if tool == "shift":
+                return logic.shift_lane(steps, dv, st["key"], st["ms"])
+            if tool == "chatter":
+                return logic.remove_chatter(steps, dv, st["gap"])
+            return logic.merge_overlaps(steps, dv)
+
+        def show():
+            for w in prev.winfo_children():
+                w.destroy()
+            new = result()
+            for name, steps in (("Now", m[st["lane"]]), ("After", new)):
+                label(prev, name, F["small"], DIM).pack(anchor="w")
+                MiniTimeline(prev, steps, dv, width=10, height=44).pack(fill="x", pady=(px(2), px(8)))
+            a, b = logic.to_events(m[st["lane"]], dv), logic.to_events(new, dv)
+            uses_var = any(x["type"] == "delay_var" for x in m[st["lane"]])
+            n = len(a[0]) - len(b[0])
+            summary.configure(text=f"{fmt_ms(round(a[1], 2))} \u2192 {fmt_ms(round(b[1], 2))}" +
+                              (f"  ·  {n} inputs removed" if n > 0 else "") +
+                              ("  ·  timing variables here become plain waits" if uses_var else ""))
+
+        def num(key, unit, lo, hi, text):
+            label(opts, text, F["small"], MUTED).pack(side="left", padx=(0, px(6)))
+
+            def commit(v):
+                try:
+                    x = max(lo, min(hi, float(v)))
+                except ValueError:
+                    return
+                if not top.winfo_exists():
+                    return
+                st[key] = int(x) if key in ("first", "last") else x
+                show()
+            e = entry(opts, f"{st[key]:g}", width=7, on_commit=commit)
+            e.pack(side="left", ipady=px(4))
+            e.bind("<KeyRelease>", lambda ev: commit(e.get()), add="+")
+            label(opts, unit, F["small"], DIM).pack(side="left", padx=(px(6), px(16)))
+
+        def build():
+            for w in opts.winfo_children():
+                w.destroy()
+            steps = m[st["lane"]]
+            st["last"] = st["last"] or len(steps)
+            tool = st["tool"]
+            if tool == "quantize":
+                num("grid", "ms", 1, 1000, "Grid")
+                for t, v in (("50%", 0.5), ("100%", 1.0)):
+                    Btn(opts, t, variant="chip", small=True, active=st["strength"] == v,
+                        command=lambda v=v: (st.update(strength=v), build())).pack(side="left", padx=(0, px(6)))
+            elif tool == "scale":
+                num("pct", "%", 1, 1000, "Length")
+                num("first", "", 1, len(steps), "From step")
+                num("last", "", 1, len(steps), "to")
+            elif tool == "shift":
+                keys = list(dict.fromkeys(x["key"] for x in steps if x.get("key")))
+                st["key"] = st["key"] if st["key"] in keys else (keys[0] if keys else None)
+                if keys:
+                    Dropdown(opts, st["key"], [(pretty(k), k) for k in keys],
+                             lambda v: (st.update(key=v), show()), width=150, small=True).pack(side="left",
+                                                                                            padx=(0, px(12)))
+                num("ms", "ms  (negative = earlier)", -60000, 60000, "Move by")
+            elif tool == "chatter":
+                num("gap", "ms", 1, 500, "Join presses closer than")
+            about.configure(text={
+                "quantize": "Moves every input to the nearest grid line. 50% goes half way. Holds keep at least one "
+                            "grid step.", "scale": "Makes the waits longer or shorter. 200% = half speed.",
+                "shift": "Moves every press of one key earlier or later and leaves the rest alone.",
+                "chatter": "Joins quick double presses from a worn switch or a shaky hand into one press.",
+                "merge": "A key pressed again while it's already down becomes one long press."}[tool])
+            show()
+
+        def apply():
+            new = result()
+            top.destroy()
+            m[st["lane"]] = new
+            self.sel_step.pop(st["lane"], None)
+            self.store.save()
+            self.refresh()
+            self.toast("Timing changed. Ctrl+Z undoes it", OK)
+        Btn(r, "Apply", None, apply, "primary").pack(side="right")
+        Btn(r, "Cancel", None, top.destroy, "ghost").pack(side="right", padx=px(8))
+        build()
+        return {"state": st, "build": build, "apply": apply, "top": top}
 
     def _conditional_panel(self, body, m):
         b = Box(body, fill=CARD, radius=16, pad=20)
@@ -1010,7 +1292,12 @@ class App(tk.Tk):
                   "delay_var": ("#33290f", "#fcd34d", "", "Wait"),
                   "text": ("#1b2420", "#8fd1b4", "", "Type"),
                   "mouse_move": ("#1f2124", "#a9adb5", "", "Move"),
-                  "scroll": ("#202227", MUTED, "", "Scroll")}
+                  "scroll": ("#202227", MUTED, "", "Scroll"),
+                  "launch": ("#1b2420", "#8fd1b4", ICONS["game"], "Open"),
+                  "open_url": ("#1b2420", "#8fd1b4", W.INFO, "Link"),
+                  "window": ("#1b2420", "#8fd1b4", ICONS["layers"], "Window"),
+                  "layout": ("#1b2420", "#8fd1b4", ICONS["layers"], "Layout"),
+                  "clip": ("#1b2420", "#8fd1b4", ICONS["copy"], "Paste")}
 
     def build_stage(self, m, sk):
         holder = self.stage_boxes[sk]
@@ -1026,26 +1313,34 @@ class App(tk.Tk):
         hd.pack(fill="x", pady=(0, px(14)))
         num = tk.Canvas(hd, width=px(28), height=px(28), bg=CARD, highlightthickness=0)
         grad_rrect(num, 0, 0, px(28), px(28), px(8))
-        num.create_text(px(14), px(14), text="1" if sk == "stage1" else "2", fill="#fff", font=F["semi"])
+        num.create_text(px(14), px(14), text=str([k for k, _ in logic.lanes_of(m)].index(sk) + 1), fill="#fff", font=F["semi"])
         num.pack(side="left")
         tt = tk.Frame(hd, bg=CARD)
         tt.pack(side="left", padx=px(12))
-        title = "Steps" if m["type"] != "staged" else ("Stage 1" if sk == "stage1" else "Stage 2")
+        title = dict(logic.lanes_of(m))[sk]
+        mode, tick = logic.mode_of(m), self.tick_ms(m)
         label(tt, title, F["h2"]).pack(anchor="w")
         total = compute_bars(steps, dv)[2]
         hint = f"{len(steps)} steps  ·  {fmt_ms(total)}"
         if m["type"] == "staged" and sk == "stage2":
             hint += "  ·  runs if you keep holding, or press again within " \
                     f"{self.store.data['settings'].get('stage2_window_ms', 100)} ms"
+        hint += {"hold_steps": "  ·  repeats until you let go; the current pass always finishes",
+                 "release_steps": "  ·  runs once when you let go"}.get(sk, "")
+        if mode == "latch":
+            hint += "  ·  press the keys to hold and leave out the releases; they let go when you press again"
+        elif mode == "toggle":
+            hint += "  ·  repeats until you press again, or leave the game"
         label(tt, hint, F["small"], DIM).pack(anchor="w")
         rk = sk + "_repeat_while_held"
-        Toggle(hd, m.get(rk), lambda v: (self._set(m, rk, v), self.build_stage(m, sk))).pack(side="right")
-        label(hd, "Repeat while held", F["body"], MUTED).pack(side="right", padx=px(10))
+        if mode == "staged":
+            Toggle(hd, m.get(rk), lambda v: (self._set(m, rk, v), self.build_stage(m, sk))).pack(side="right")
+            label(hd, "Repeat while held", F["body"], MUTED).pack(side="right", padx=px(10))
 
-        shorts = engine.short_taps(steps, dv)
+        shorts = engine.short_taps(steps, dv, tick) if tick else []
         if shorts:
             n = len(shorts)
-            self.tip(i, f"{n} key press{'es are' if n > 1 else ' is'} released in under one game tick (8.3 ms), so "
+            self.tip(i, f"{n} key press{'es are' if n > 1 else ' is'} released in under one game tick ({tick:.1f} ms), so "
                         f"games can miss {'them' if n > 1 else 'it'}.", WARN,
                      action=lambda: self._fix_short(m, sk), action_text="Fix: hold for 1 tick").pack(
                 fill="x", pady=(0, px(12)))
@@ -1053,12 +1348,13 @@ class App(tk.Tk):
         info_row = tk.Frame(i, bg=CARD)
         info = label(info_row, "", F["small"], DIM, anchor="w")
         legend = label(info_row, W.INFO, F["iconsm"], DIM, cursor="question_arrow")
-        W.Tooltip(legend, "Hover a bar for its exact timing. Faint vertical lines are game ticks (8.3 ms at 120 Hz); "
-                          "a highlighted outline marks a press shorter than one tick, which the game can miss.")
+        W.Tooltip(legend, "Hover a bar for its exact timing. " + (
+            f"Faint vertical lines are game ticks ({tick:.1f} ms); a highlighted outline marks a press shorter than "
+            "one tick, which the game can miss." if tick else ""))
 
         def hov(msg):
             info.configure(text=msg or "", fg=(WARN if msg and "⚠" in msg else MUTED))
-        PianoRoll(i, steps, dv, mp, on_hover=hov).pack(fill="x")
+        PianoRoll(i, steps, dv, mp, on_hover=hov, tick=tick).pack(fill="x")
         info_row.pack(fill="x", pady=(px(6), px(12)))
         legend.pack(side="right")
         info.pack(side="left", fill="x", expand=True)
@@ -1095,6 +1391,11 @@ class App(tk.Tk):
                           ("Scroll", {"type": "scroll", "clicks": 1})):
             Btn(add, text, ICONS["add"], lambda tpl=tpl: self._insert(m, sk, dict(tpl)), "dashed", small=True).pack(
                 side="left", padx=(0, px(6)))
+        if (self.store.profile(m.get("profile")) or {}).get("kind") == "app":
+            more = Btn(add, "Desktop", ICONS["add"], None, "dashed", small=True)
+            more.command = lambda: W.popup_menu(more, [(t, lambda tpl=tpl: self._insert(m, sk, dict(tpl)))
+                                                       for t, tpl in self.DESKTOP_STEPS])
+            more.pack(side="left")
 
     def _step_row(self, parent, m, sk, idx, s, at, selected, actions, var_opts, dv, mp):
         bgc = "#2a1d14" if selected else CARD
@@ -1119,8 +1420,10 @@ class App(tk.Tk):
         def num_field(key, default, unit, width=6, lo=None):
             def commit(v):
                 try:
-                    n = int(float(v))
-                except ValueError:
+                    n = float(v)
+                    n = round(n, 2) if key in ("ms", "hold_ms") else int(n)
+                    n = int(n) if n == int(n) else n
+                except (ValueError, OverflowError):
                     return
                 if lo is not None:
                     n = max(lo, n)
@@ -1145,7 +1448,9 @@ class App(tk.Tk):
                 num_field("hold_ms", 10, "ms", lo=0)
         elif ty == "delay":
             num_field("ms", 0, "ms", lo=0)
-            label(inner, f"≈ {s.get('ms', 0) / TICK_MS:.1f} ticks", F["small"], DIM).pack(side="left", padx=px(6))
+            tick = self.tick_ms(m)
+            if tick:
+                label(inner, f"≈ {s.get('ms', 0) / tick:.1f} ticks", F["small"], DIM).pack(side="left", padx=px(6))
         elif ty == "delay_var":
             Dropdown(inner, s.get("var"), var_opts, lambda v: upd(var=v, default_ms=dv.get(v, 0)), width=300,
                      small=True, label_fn=lambda v: f"{pretty_var(v)}   ·   {dv.get(v, 0)} ms").pack(side="left")
@@ -1163,12 +1468,14 @@ class App(tk.Tk):
             Btn(inner, "Pick spot", "", lambda: self._pick_spot(upd), small=True).pack(side="left", padx=px(10))
         elif ty == "scroll":
             num_field("clicks", 1, "clicks  (negative = down)", width=4)
+        elif ty in ("launch", "open_url", "window", "layout", "clip"):
+            self.desktop_step_fields(inner, s, upd)
         btns = tk.Frame(inner, bg=bgc)
         btns.pack(side="right")
         Btn(btns, "", ICONS["up"], lambda: self._move(m, sk, idx, -1), "ghost", small=True).pack(side="left")
         Btn(btns, "", ICONS["down"], lambda: self._move(m, sk, idx, 1), "ghost", small=True).pack(side="left")
         Btn(btns, "", ICONS["delete"], lambda: self._del_step(m, sk, idx), "ghost", small=True).pack(side="left")
-        label(inner, f"@ {at:g} ms", F["mono"], DIM).pack(side="right", padx=px(14))
+        label(inner, f"@ {round(at, 2):g} ms", F["mono"], DIM).pack(side="right", padx=px(14))
 
         def select(e):
             self.sel_step[sk] = None if self.sel_step.get(sk) == idx else idx
@@ -1186,7 +1493,8 @@ class App(tk.Tk):
         self.after(3000, grab)
 
     def _fix_short(self, m, sk):
-        n = engine.fix_short_taps(m[sk], self.store.data["delay_vars"])
+        n = engine.fix_short_taps(m[sk], self.store.data["delay_vars"], math.ceil(self.tick_ms(m)),
+                                  self.tick_ms(m))
         self.store.save()
         self.toast(f"Fixed {n} short tap{'s' if n != 1 else ''}", OK)
         self.refresh()
@@ -1301,8 +1609,14 @@ class App(tk.Tk):
                 return
             status.destroy()
             if err:
-                return label(lst, "Couldn't load packs — are you online?", F["body"], WARN).pack(anchor="w")
-            for pk in index.get("packs", []):
+                return label(lst, f"Couldn't load packs: {err}" if isinstance(err, ValueError) else
+                             "Couldn't load packs. Are you online?", F["body"], WARN).pack(anchor="w")
+            index, signed = index
+            label(lst, "Signed by the Overclutch project." if signed else
+                  "Checked against its published fingerprint, but not signed yet.", F["small"], DIM).pack(
+                anchor="w", pady=(0, px(8)))
+            have = self.store.data["settings"].get("packs") or {}
+            for pk in index["packs"]:
                 row = tk.Frame(lst, bg=CARD, highlightthickness=1, highlightbackground=LINE)
                 row.pack(fill="x", pady=(0, px(8)))
                 t = tk.Frame(row, bg=CARD)
@@ -1310,12 +1624,23 @@ class App(tk.Tk):
                 label(t, pk.get("name", "Pack"), F["semi"]).pack(anchor="w")
                 label(t, pk.get("description", ""), F["small"], MUTED, wraplength=px(330), justify="left").pack(
                     anchor="w")
-                Btn(row, "Install", None, lambda pk=pk: self._install_pack(pk), small=True).pack(side="right",
-                                                                                                 padx=px(12))
+                mine = have.get(pk.get("id"))
+                new = mine and updater.parse_version(pk.get("version", "1")) > updater.parse_version(mine)
+                sub = [f"Version {pk.get('version', '1')}"] + ([registry.TIER_TEXT[pk["risk"]]] if pk.get("risk") in
+                                                               registry.TIERS else []) + \
+                      ([f"You have {mine}"] if mine else [])
+                label(t, "  ·  ".join(sub), F["small"], DIM).pack(anchor="w")
+                b = Btn(row, "Update" if new else "Install again" if mine else "Install", None,
+                        lambda pk=pk: self._install_pack(pk), small=True)
+                b.pack(side="right", padx=px(12))
+                if mine:
+                    W.Tooltip(b, "Adds fresh copies. The ones you already have stay as they are.")
 
         def work():
             try:
-                index = json.loads(updater.fetch_pack("index.json"))
+                raw = updater.fetch_pack("index.json")
+                sig = updater.fetch_pack("index.json.minisig").decode("utf-8") if registry.PUBLIC_KEY else ""
+                index = registry.load_index(raw, sig)
                 self.events.put(("call", lambda: show(index, None)))
             except Exception as ex:
                 self.events.put(("call", lambda ex=ex: show(None, ex)))
@@ -1324,16 +1649,22 @@ class App(tk.Tk):
     def _install_pack(self, pk):
         def work():
             try:
-                doc = json.loads(updater.fetch_pack(pk["file"]))
+                raw = updater.fetch_pack(pk["file"])
+                err = registry.check_pack(pk, raw, APP_VERSION, self.policy)
+                if err:
+                    raise ValueError(err)
+                doc = json.loads(raw)
                 self.events.put(("call", lambda: done(doc, None)))
             except Exception as ex:
                 self.events.put(("call", lambda ex=ex: done(None, ex)))
 
         def done(doc, err):
-            if err or not doc or doc.get("format") not in ("overclutch-macro", "gma-rebuild-macro"):
-                return self.toast(f"Couldn't install {pk.get('name', 'pack')}", DANGER)
+            if err or not doc:
+                why = f": {err}" if isinstance(err, ValueError) else ""
+                return self.toast(f"Couldn't install {pk.get('name', 'pack')}{why}", DANGER)
             self.store.backup("before-pack")
             n = self._import_doc(doc)
+            self.store.data["settings"].setdefault("packs", {})[pk.get("id", pk["file"])] = str(pk.get("version", "1"))
             self.store.save()
             self.go("macros")
             self.toast(f"Installed {pk.get('name', 'pack')}: {n} macros (off until you enable them)", OK)
@@ -1347,17 +1678,19 @@ class App(tk.Tk):
         if not path:
             return
         dv, mp = self.store.data["delay_vars"], self._mappings(m)
-        steps = (m.get("stage1") or []) + (m.get("stage2") or [])
+        steps = logic.all_steps(m)
         pack_macros = [m]
-        if m["type"] == "conditional":
-            pack_macros += [x for x in (self.store.get(m.get("left")), self.store.get(m.get("right"))) if x]
+        if m["type"] in ("conditional", "flow"):
+            pack_macros += logic.clips_of(m, self.store.get)
             for x in pack_macros[1:]:
-                steps += x.get("stage1") or []
+                steps += logic.all_steps(x)
         p = self.store.profile(m.get("profile")) or {}
         doc = {"format": "overclutch-macro", "version": 1, "macros": pack_macros,
                "delay_vars": {s["var"]: dv.get(s["var"], 0) for s in steps if s["type"] == "delay_var"},
                "mappings": {s["key"]: mp[s["key"]] for s in steps if s.get("key") in mp},
-               "profile": {"name": p.get("name", "Global"), "exes": p.get("exes", [])}}
+               "profile": {"name": p.get("name", "Global"), **{k: p.get(k, []) for k in ("exes", "titles", "classes", "exclude")},
+                           "kind": p.get("kind", "game"), "grid": p.get("grid", 120)}}
+        doc["layers"] = [l for l in self._layers() if any(x.get("layer") == l["id"] for x in pack_macros)]
         with open(path, "w", encoding="utf-8") as f:
             json.dump(doc, f, indent=2)
         self.toast(f"Exported {os.path.basename(path)}", OK)
@@ -1386,11 +1719,22 @@ class App(tk.Tk):
     def _import_doc(self, doc):
         """Add the macros from an .ocmacro document (file or pack). Returns how many."""
         d, count = self.store.data, 0
+        doc = copy.deepcopy(doc)
+        cut = registry.drop_unsafe(doc)      # a file from someone else may not start programs or open links
+        if cut:
+            self.log(f"Left out {cut} step{'s' if cut != 1 else ''} that open programs, links or layouts")
         pinfo = doc.get("profile") or {}
         p = next((x for x in d["profiles"] if x["name"].lower() == pinfo.get("name", "").lower()), None)
         if not p:
             p = {"id": f"p_{uuid.uuid4().hex[:6]}", "name": pinfo.get("name", "Imported"),
-                 "exes": pinfo.get("exes", []), "enabled": True, "mappings": {}}
+                 "exes": pinfo.get("exes", []), "enabled": True, "mappings": {},
+                 "kind": "app" if pinfo.get("kind") == "app" else "game",
+                 "grid": pinfo["grid"] if pinfo.get("grid") in GRIDS else 120}
+            for k in ("titles", "classes", "exclude"):
+                # a stranger's regular expression could hang the app, so only plain text comes in
+                p[k] = [str(v)[:120] for v in pinfo.get(k) or [] if not logic.is_regex(str(v))][:20]
+                if len(p[k]) != len(pinfo.get(k) or []):
+                    p["enabled"] = False
             d["profiles"].append(p)
         for k, v in (doc.get("mappings") or {}).items():
             p.setdefault("mappings", {}).setdefault(k, v)
@@ -1403,7 +1747,17 @@ class App(tk.Tk):
             for side in ("left", "right"):
                 if x.get(side) in idmap:
                     x[side] = idmap[x[side]]
+            if registry.check_flow(x.get("flow") or [], x.get("name", "")):
+                x["flow"] = []
+            for b in logic.walk(x.get("flow")):
+                if b.get("b") == "clip":
+                    b["macro"] = idmap.get(b.get("macro"), "")
             x["profile"], x["enabled"] = p["id"], False
+            lay = x.get("layer") or "base"
+            if lay not in ("base", "mod") and not logic.layer_by_id(d["settings"], lay):
+                theirs = next((l.get("name") for l in doc.get("layers") or [] if l.get("id") == lay), None)
+                mine = next((l["id"] for l in self._layers() if l["name"] == theirs), "base")
+                x["layer"] = mine
             d["macros"].append(x)
             count += 1
         return count
@@ -1412,6 +1766,7 @@ class App(tk.Tk):
     def start_recording(self, into=None):
         if self.rec:
             return
+        self._prac_stop()
         self.executor.suspended = True
         self.rec = {"into": into, "t0": time.time()}
         self.rec_pill = RecordPill(self, self.stop_recording)
@@ -1477,10 +1832,10 @@ class App(tk.Tk):
     # ------------------------------------------------------------------ profiles page
     def page_profiles(self):
         sc, body = self.new_scroll()
-        head = self.header(body, "Games & Apps", "Macros in a game profile only fire while that game is the active "
-                                                 "window. Global macros work everywhere.")
+        head = self.header(body, "Games & Apps", "Macros here only fire while that game or app is in front, and they "
+                                                 "win over Global macros on the same button.")
         Btn(head, "New game / app", ICONS["add"], self._new_profile, "primary").pack(side="right", anchor="s")
-        act = engine.active_profiles(self.store.data, self.inputs.fg_exe)
+        act = engine.active_now(self.store.data, self.inputs)
         counts = {}
         for m in self.store.data["macros"]:
             counts[m.get("profile")] = counts.get(m.get("profile"), 0) + 1
@@ -1520,7 +1875,7 @@ class App(tk.Tk):
             label(tt, sub, F["small"], DIM).pack(anchor="w")
             Toggle(top, p.get("enabled", True), lambda v, p=p: (p.update(enabled=v), self.store.save())).pack(
                 side="right")
-            if p["id"] in act and p.get("exes"):
+            if p["id"] in act and logic.scope_rank(p):
                 Badges(top, [("Active now", "teal")]).pack(side="right", padx=px(12))
             if p["id"] == "global":
                 continue
@@ -1537,7 +1892,7 @@ class App(tk.Tk):
                 x.pack(side="left", padx=(px(2), px(8)))
                 x.bind("<Button-1>", lambda e, p=p, exe=exe: (p["exes"].remove(exe), self.store.save(),
                                                               self.go("profiles")))
-            if not p.get("exes"):
+            if not logic.scope_rank(p):
                 label(row, "No apps yet — acts like Global until you add one.", F["small"], WARN).pack(
                     side="left", padx=(0, px(10)))
             Btn(row, "Add running app", ICONS["add"], lambda p=p: self._pick_app(p), "dashed", small=True).pack(
@@ -1545,16 +1900,37 @@ class App(tk.Tk):
             Btn(row, "Type .exe name", None, lambda p=p: self.prompt(
                 "Add app", "Program file name, e.g. RocketLeague.exe",
                 lambda v, p=p: self._add_exe(p, v), "Add"), "ghost", small=True).pack(side="left", padx=px(6))
+            rules = [f"title has {t}" for t in p.get("titles") or []] + \
+                    [f"class is {c}" for c in p.get("classes") or []] + [f"not {x}" for x in p.get("exclude") or []]
+            if rules:
+                label(apps, "Also: " + "  ·  ".join(rules), F["small"], MUTED, wraplength=px(760),
+                      justify="left").pack(anchor="w", pady=(px(8), 0))
+            self._risk_row(i, p)
             act_row = tk.Frame(i, bg=CARD)
             act_row.pack(fill="x", pady=(px(14), 0))
+            Dropdown(act_row, p.get("grid", 120), [("No tick grid", 0)] + [(f"{h} ticks per second", h)
+                                                                          for h in GRIDS if h],
+                     lambda v, p=p: (p.update(grid=v), self.store.save()), width=160, small=True).pack(
+                side="left", padx=(0, px(6)))
             Btn(act_row, "Key bindings", ICONS["keys"], lambda p=p: self._open_keys(p["id"]), small=True).pack(
                 side="left")
+            Btn(act_row, "More rules", None, lambda p=p: self._context_rules(p), "ghost", small=True).pack(
+                side="left", padx=(px(6), 0))
+            on = (p.get("stick") or {}).get("on")
+            if p.get("kind") != "app" or on:
+                Btn(act_row, "Stick to keys" + (" (on)" if on else ""), None, lambda p=p: self._stick_setup(p),
+                    "ghost", small=True).pack(side="left", padx=(px(6), 0))
+            flick = (p.get("flick") or {}).get("on")
+            if self.mod("flick") and (flick or p.get("kind") != "app" and logic.scope_rank(p)):
+                Btn(act_row, "Flick stick" + (" (on)" if flick else ""), None, lambda p=p: self._flick_setup(p),
+                    "ghost", small=True).pack(side="left", padx=(px(6), 0))
             Btn(act_row, "View macros", None, lambda p=p: (setattr(self, "profile_filter", p["id"]),
                                                            self.go("macros")), "ghost", small=True).pack(
                 side="left", padx=px(6))
             Btn(act_row, "Delete", ICONS["delete"], lambda p=p: self._del_profile(p), "danger", small=True).pack(
                 side="right")
-        label(body, f"In front right now: {self.inputs.fg_exe or 'unknown'}", F["small"], DIM).pack(anchor="w",
+        label(body, f"In front right now: {self.inputs.fg_exe or 'unknown'}  ·  "
+              f"{self.inputs.fg_title[:60]}  ·  {self.inputs.fg_class[:40]}", F["small"], DIM).pack(anchor="w",
                                                                                                   pady=px(6))
 
     def _open_keys(self, pid):
@@ -1562,13 +1938,144 @@ class App(tk.Tk):
         self.go("keys")
 
     def _new_profile(self):
-        def done(name):
-            if name.strip():
-                self.profiles().append({"id": f"p_{uuid.uuid4().hex[:6]}", "name": name.strip(), "exes": [],
-                                        "enabled": True, "mappings": {}})
+        top, i = self._modal()
+        kind = {"v": "game"}
+        label(i, "New game or app", F["h2"]).pack(anchor="w")
+        label(i, "Name it (e.g. Fortnite, Photoshop)", F["body"], MUTED).pack(anchor="w", pady=(px(6), px(12)))
+        e = entry(i, "", width=30, justify="left")
+        e.pack(fill="x", ipady=px(7))
+        e.focus_set()
+        ch = tk.Frame(i, bg="#17181b")
+        ch.pack(fill="x", pady=(px(12), px(4)))
+        chips = {}
+        about = label(i, "", F["small"], DIM)
+
+        def pick(k):
+            kind["v"] = k
+            for n, b in chips.items():
+                b.set(active=n == k)
+            about.configure(text="Tick grid, short-press warnings and controller options." if k == "game" else
+                            "Plain milliseconds, without the game extras.")
+        for k, t in (("game", "Game"), ("app", "Desktop app")):
+            chips[k] = Btn(ch, t, variant="chip", small=True, command=lambda k=k: pick(k))
+            chips[k].pack(side="left", padx=(0, px(6)))
+        about.pack(anchor="w")
+        pick("game")
+
+        def ok(ev=None):
+            name = e.get().strip()
+            if name:
+                top.destroy()
+                self.profiles().append({"id": f"p_{uuid.uuid4().hex[:6]}", "name": name, "exes": [], "enabled": True,
+                                        "mappings": {}, "kind": kind["v"], "grid": 120 if kind["v"] == "game" else 0})
                 self.store.save()
                 self.go("profiles")
-        self.prompt("New game or app", "Name it (e.g. Fortnite, Photoshop)", done, "Create")
+        e.bind("<Return>", ok)
+        r = tk.Frame(i, bg="#17181b")
+        r.pack(fill="x", pady=(px(18), 0))
+        Btn(r, "Create", None, ok, "primary").pack(side="right")
+        Btn(r, "Cancel", None, top.destroy, "ghost").pack(side="right", padx=px(8))
+
+    def _context_rules(self, p):
+        top, i = self._modal(540)
+        label(i, f"When is {p['name']} active?", F["h2"]).pack(anchor="w")
+        label(i, "Each box you fill in must match. Separate choices with commas. Plain text means \u201ccontains\u201d; "
+                 "put /slashes/ around a regular expression.", F["body"], MUTED, wraplength=px(480),
+              justify="left").pack(anchor="w", pady=(px(6), px(8)))
+        ents = {}
+        for k, t in (("titles", "Window title"), ("classes", "Window class"),
+                     ("exclude", "Never when (title text or program.exe)")):
+            label(i, t, F["small"], MUTED).pack(anchor="w", pady=(px(8), px(3)))
+            ents[k] = entry(i, ", ".join(p.get(k) or []), width=52, justify="left")
+            ents[k].pack(fill="x", ipady=px(6))
+        err = label(i, "", F["small"], DANGER)
+        err.pack(anchor="w", pady=(px(8), 0))
+
+        def split(txt):      # commas inside /a regex/ don't count
+            out, cur, rx = [], "", False
+            for c in txt:
+                if c == "/" and (rx or not cur.strip()):
+                    rx = not rx
+                if c == "," and not rx:
+                    out.append(cur)
+                    cur = ""
+                else:
+                    cur += c
+            return [x.strip() for x in out + [cur] if x.strip()]
+
+        def ok():
+            new = {k: split(e.get()) for k, e in ents.items()}
+            bad = next((f"{x}: {logic.pattern_error(x)}" for v in new.values() for x in v
+                        if logic.pattern_error(x)), None)
+            if bad:
+                return err.configure(text="Bad pattern " + bad)
+            top.destroy()
+            p.update(new)
+            self.store.save()
+            self.go("profiles")
+        r = tk.Frame(i, bg="#17181b")
+        r.pack(fill="x", pady=(px(12), 0))
+        Btn(r, "Save", None, ok, "primary").pack(side="right")
+        Btn(r, "Cancel", None, top.destroy, "ghost").pack(side="right", padx=px(8))
+        return ents, ok
+
+    def _stick_setup(self, p):
+        c = {**logic.STICK_DEFAULTS, **(p.get("stick") or {})}
+        top, i = self._modal(560)
+        label(i, f"Stick to keys in {p['name']}", F["h2"]).pack(anchor="w")
+        label(i, "Moves with the stick in games that only read the keyboard.", F["body"], MUTED).pack(
+            anchor="w", pady=(px(6), px(10)))
+        body = tk.Frame(i, bg="#17181b")
+        body.pack(fill="x")
+
+        def row(text):
+            r = tk.Frame(body, bg="#17181b")
+            r.pack(fill="x", pady=px(5))
+            label(r, text, F["body"], TEXT).pack(side="left")
+            return r
+
+        def slider(text, key, lo, hi, fmt, scale=1):
+            r = row(text)
+            vl = label(r, fmt(c[key]), F["semi"], TEXT, width=8, anchor="e")
+            vl.pack(side="right")
+
+            def ch(v, final):
+                c[key] = v / scale if scale != 1 else int(v)
+                vl.configure(text=fmt(c[key]))
+            Slider(r, lo * scale, hi * scale, c[key] * scale, ch, width=px(230)).pack(side="right", padx=px(12))
+        pct = lambda v: f"{v * 100:.0f}%"
+        keys = [(pretty(k) if len(k) > 1 else k.upper(), k) for k in engine.OUTPUT_KEYS]
+
+        def build():
+            for w in body.winfo_children():
+                w.destroy()
+            Toggle(row("On"), c["on"], lambda v: c.update(on=v)).pack(side="right")
+            Dropdown(row("Stick"), c["stick"], [("Left stick", "left"), ("Right stick", "right")],
+                     lambda v: c.update(stick=v), width=170, small=True).pack(side="right")
+            Dropdown(row("Style"), c["mode"], [("Pulse with tilt", "pwm"), ("Just directions", "digital")],
+                     lambda v: (c.update(mode=v), build()), width=170, small=True).pack(side="right")
+            slider("Deadzone", "deadzone", 0.05, 0.6, pct, 100)
+            if c["mode"] == "pwm":
+                slider("Full speed from", "full", 0.65, 1.0, pct, 100)
+                slider("Pulse length", "period", 50, 200, lambda v: f"{v} ms")
+            else:
+                Dropdown(row("Directions"), c["sectors"], [("8 directions", 8), ("4 directions", 4)],
+                         lambda v: c.update(sectors=v), width=170, small=True).pack(side="right")
+            for d in ("up", "down", "left", "right"):
+                Dropdown(row(d.capitalize()), c[d], keys, lambda v, d=d: c.update({d: v}), width=170,
+                         small=True).pack(side="right")
+        build()
+
+        def ok():
+            top.destroy()
+            p["stick"] = c
+            self.store.save()
+            self.go("profiles")
+        r = tk.Frame(i, bg="#17181b")
+        r.pack(fill="x", pady=(px(14), 0))
+        Btn(r, "Save", None, ok, "primary").pack(side="right")
+        Btn(r, "Cancel", None, top.destroy, "ghost").pack(side="right", padx=px(8))
+        return c, build, ok
 
     def _add_exe(self, p, v):
         v = os.path.basename(v.strip().strip('"'))
@@ -1623,7 +2130,7 @@ class App(tk.Tk):
         for m in self.store.data["macros"]:
             if m.get("profile") != p["id"]:
                 continue
-            for s in (m.get("stage1") or []) + (m.get("stage2") or []):
+            for s in logic.all_steps(m):
                 if s.get("key"):
                     uses.setdefault(s["key"], set()).add(m["id"])
         if mp:
@@ -1676,7 +2183,7 @@ class App(tk.Tk):
         dv = self.store.data["delay_vars"]
         users = {}
         for m in self.store.data["macros"]:
-            for s in (m.get("stage1") or []) + (m.get("stage2") or []):
+            for s in logic.all_steps(m):
                 if s["type"] == "delay_var":
                     users.setdefault(s["var"], set()).add(m["name"])
         groups = {}
@@ -1980,16 +2487,6 @@ class App(tk.Tk):
         Btn(r, "Change" if pk else "Choose", None, self._change_panic_key, small=True).pack(side="right",
                                                                                            padx=(px(10), 0))
         HotkeyChip(r, pk, "None").pack(side="right")
-        r = row(b, "Modifier button", "Hold it to switch your buttons to their alternate macros, e.g. hold Back and "
-                "press D-Pad Left for a second macro on the same button. Set a macro to the alternate layer in its "
-                "editor (Hotkey → Hold …).")
-        mod = s.get("modifier_key")
-        if mod:
-            Btn(r, "Clear", None, lambda: (self._setting("modifier_key", None), self.go("settings")), "ghost",
-                small=True).pack(side="right", padx=(px(6), 0))
-        Btn(r, "Change" if mod else "Choose", None, self.change_modifier, small=True).pack(side="right",
-                                                                                          padx=(px(10), 0))
-        HotkeyChip(r, [mod] if mod else [], "None").pack(side="right")
         r = row(b, "Record hotkey", "Start and stop recording from anywhere, including in-game. Inside a macro's "
                 "editor it adds the steps to that macro.")
         Btn(r, "Change", None, self._change_record_hotkey, small=True).pack(side="right", padx=(px(10), 0))
@@ -1999,6 +2496,31 @@ class App(tk.Tk):
         r = row(b, "Controller rumble", "One buzz when macros resume, two when they pause, so you know the master "
                 "key worked without looking. Xbox-style controllers.")
         Toggle(r, s.get("rumble", True), lambda v: self._setting("rumble", v)).pack(side="right")
+
+        b = section("Layers")
+        r = row(b, "Layers", "Give your buttons a second set of macros. Pick a layer for each macro in its editor. "
+                "A layer can use one button or two held together.", True)
+        Btn(r, "Add layer", ICONS["add"], lambda: self.new_layer(), small=True).pack(side="right")
+        for l in self._layers():
+            tk.Frame(b.inner, bg=LINE, height=1).pack(fill="x", padx=px(12))
+            r = tk.Frame(b.inner, bg=CARD)
+            r.pack(fill="x", padx=px(14), pady=px(10))
+
+            def rename(v, l=l):
+                if v.strip() and v.strip() != l["name"]:
+                    l["name"] = v.strip()
+                    self.store.save()
+            entry(r, l["name"], width=14, on_commit=rename, justify="left").pack(side="left", ipady=px(5))
+            HotkeyChip(r, l["keys"]).pack(side="left", padx=(px(12), px(6)))
+            Btn(r, "Change", None, lambda l=l: self._layer_rekey(l), "ghost", small=True).pack(side="left")
+            Btn(r, "", ICONS["delete"], lambda l=l: self._layer_delete(l), "ghost", small=True).pack(side="right")
+            Dropdown(r, l.get("mode", "hold"), list(logic.LAYER_MODES), lambda v, l=l: (
+                l.update(mode=v), self.executor.latched.clear(), self.store.save()), width=150, small=True).pack(
+                side="right", padx=px(8))
+            Toggle(r, l.get("pass"), lambda v, l=l: (l.update({"pass": v}), self.store.save())).pack(side="right")
+            tx = label(r, "Normal macros too", F["small"], MUTED, cursor="question_arrow")
+            tx.pack(side="right", padx=px(8))
+            W.Tooltip(tx, "Buttons with no macro on this layer use their normal one.")
 
         b = section("Window")
         r = row(b, "Keep running in the tray when closed", "Closing the window hides it to the system tray so "
@@ -2029,10 +2551,34 @@ class App(tk.Tk):
         slider_row("hold_threshold_ms", "Tap / hold time", "For buttons with an “on tap” and an “on hold” "
                    "macro: let go sooner than this = tap, keep holding = hold. Shorter feels snappier but makes "
                    "accidental holds likelier.", 120, 400, lambda v: f"{int(v)} ms")
+        slider_row("double_tap_ms", "Double-tap time", "How soon a second press must follow for “on double tap” "
+                   "macros.", 120, 600, lambda v: f"{int(v)} ms")
         slider_row("humanize_variance_percent", "Humanize variance", "Random ± variation applied to waits on macros "
                    "with Humanize timing turned on.", 0, 30, lambda v: f"±{int(v)}%")
         slider_row("stick_deadzone", "Stick deadzone", "How far the left stick must be pushed for 'Both' macros to "
                    "pick left instead of right.", 0.05, 0.9, lambda v: f"{v:.2f}", scale=100)
+
+        b = section("Accessibility")
+        slider_row("debounce_ms", "Ignore shaky presses", "Skips a press that follows a release of the same button "
+                   "this quickly. Helps with tremor or worn buttons. The stop key is never skipped.", 0, 300,
+                   lambda v: f"{int(v)} ms" if v else "Off", first=True)
+        r = row(b, "One-handed controller", "Adds a layer on a stick click (press it, then one button) and four "
+                "starter macros for that hand, switched off so you can edit them.")
+        Btn(r, "Right hand", None, lambda: self._one_hand("right"), small=True).pack(side="right")
+        Btn(r, "Left hand", None, lambda: self._one_hand("left"), small=True).pack(side="right", padx=px(8))
+        row(b, "Hold without holding", "Set a macro's type to “Hold until pressed again”: one press holds its keys, "
+            "the next lets go.")
+
+        b = section("More pages and control")
+        self.api_rows(row, b)
+        for key, t, sub in (("practice", "Practice page", "Train your own timing. Sends nothing."),
+                            ("desktop", "Desktop page", "Text shortcuts, window layouts and clipboard history.")):
+            r = row(b, t, sub)
+            Toggle(r, s.get("show_" + key, True), lambda v, key=key: (self._setting("show_" + key, v),
+                                                                     self.show_nav())).pack(side="right")
+
+        b = section("Extras")
+        self.extras_rows(row, b)
 
         b = section("Updates")
         r = row(b, f"{APP_NAME} {APP_VERSION}", "New versions are published on GitHub and install with one click. "
@@ -2194,14 +2740,14 @@ class App(tk.Tk):
 
     def capture_hotkey(self, m):
         def save(hk):
-            mod = self.store.data["settings"].get("modifier_key")
-            if mod and mod in hk:
-                rest = [h for h in hk if h != mod]
+            ls = [l for l in self._layers() if set(l["keys"]) <= set(hk)]
+            if ls:
+                l = max(ls, key=lambda l: len(l["keys"]))
+                rest = [h for h in hk if h not in l["keys"]]
                 if not rest:
-                    return self.toast(hotkey_text(mod) + " is your modifier button — hold it with another button",
-                                      WARN)
-                m["layer"] = "mod"      # holding the modifier while assigning = make it an alternate macro
-                hk = rest
+                    return self.toast(f"That switches to layer {l['name']}. Hold it with another button", WARN)
+                if l.get("mode", "hold") == "hold":      # holding a layer button while assigning = put it there
+                    m["layer"], hk = l["id"], rest
             self._set_hotkey(m, hk)
             self.toast("Hotkey set: " + " + ".join(hotkey_text(h) for h in self._shown_hotkey(m)), OK)
         self.capture_combo("Assign hotkey", f"Press a controller button, key, or mouse button (middle, 4, 5) for "
@@ -2404,16 +2950,17 @@ class App(tk.Tk):
                 self.stop_recording(via_hotkey=True)
             else:
                 self.start_recording(self.editing if self.view == "editor" and self.editing and
-                                     self.editing["type"] != "conditional" else None)
+                                     self.editing["type"] not in ("conditional", "flow", "script") else None)
         self._rec_hk_down = down
         if self.rec and self.rec_pill:
             self.rec_pill.tick(time.time() - self.rec["t0"])
 
         pad = self.inputs.controller
         on = self.executor.enabled
-        act = engine.active_profiles(self.store.data, self.inputs.fg_exe)
-        game_names = [p["name"] for p in self.profiles() if p["id"] in act and p.get("exes")]
-        st = (pad, self.inputs.controller_kind, on, tuple(game_names))
+        act = engine.active_now(self.store.data, self.inputs)
+        game_names = [p["name"] for p in self.profiles() if p["id"] in act and logic.scope_rank(p)]
+        layers_on = [l["name"] for l in self.executor.active_layers()]
+        st = (pad, self.inputs.controller_kind, on, tuple(game_names), tuple(layers_on))
         if getattr(self, "_last_st", None) != st:
             prev = getattr(self, "_last_st", None)
             if prev and prev[3] != st[3] and game_names:
@@ -2421,7 +2968,8 @@ class App(tk.Tk):
             self._last_st = st
             self.pad_text.configure(text=f"{self.inputs.controller_label()} connected" if pad is not None
                                     else "No controller found")
-            self.prof_text.configure(text=("Live: " + ", ".join(game_names)) if game_names else "Live: Global only",
+            self.prof_text.configure(text=(("Live: " + ", ".join(game_names)) if game_names else "Live: Global only") +
+                                     (f"  ·  {layers_on[0]}" if layers_on else ""),
                                      fg="#8fd1b4" if game_names else MUTED)
             self.master_tg.set(on)
             key = self.store.data["settings"].get("master_toggle_key", "f8").upper()
@@ -2445,6 +2993,7 @@ class App(tk.Tk):
                 self.executor.recover_lost()
         if self.lab_ui:
             self._lab_tick()
+        self.phase2_tick()
         now = time.time()
         if pad is not None:     # slow "breathing" dot while a controller is connected
             self.pad_dot.itemconfigure(self.pad_oval, fill=mix(OK, "#1f4d38", (math.sin(now * 2.4) + 1) / 4))
@@ -2592,6 +3141,7 @@ class App(tk.Tk):
 
     def _close(self):
         s = self.store.data["settings"]
+        self._prac_stop()
         self.store.save()
         if s.get("close_to_tray", True):
             self.withdraw()
@@ -2609,6 +3159,8 @@ class App(tk.Tk):
         if getattr(self, "_quitting", False):
             return
         self._quitting = True
+        self.phase2_stop()
+        self.phase3_stop()
         self.executor.stop_all()
         self.store.save()
         try:

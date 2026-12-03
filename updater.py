@@ -1,9 +1,10 @@
 """Self-updater: checks GitHub Releases, downloads the new .exe, verifies its SHA-256 and swaps it in.
 
 A release must carry two assets: Overclutch.exe and Overclutch.exe.sha256 (the hex digest). Updates without a
-matching checksum are refused. Only the frozen .exe updates itself; running from source just points at the page.
+matching checksum are refused. Once registry.PUBLIC_KEY is set, Overclutch.exe.minisig is required too. Only the frozen .exe updates itself; running from source just points at the page.
 """
 import hashlib, json, os, re, subprocess, sys, urllib.request
+import registry
 
 REPO = "ikrowni/overclutch"
 API_LATEST = f"https://api.github.com/repos/{REPO}/releases/latest"
@@ -16,10 +17,10 @@ PACKS_URL = f"https://raw.githubusercontent.com/{REPO}/main/packs/"
 
 
 def fetch_pack(name):
-    """Text of a file from the repo's packs/ folder (index.json or a pack)."""
+    """Bytes of a file from the repo's packs/ folder (index.json or a pack)."""
     if "/" in name or "\\" in name or ".." in name:
         raise ValueError("bad pack name")
-    return _get(PACKS_URL + name).decode("utf-8")
+    return _get(PACKS_URL + name)
 
 
 def parse_version(s):
@@ -46,7 +47,8 @@ def check(current_version):
     assets = {a["name"]: a["browser_download_url"] for a in rel.get("assets", [])}
     return {"version": tag.lstrip("vV"), "notes": (rel.get("body") or "").strip(),
             "page": rel.get("html_url", RELEASES_PAGE),
-            "exe_url": assets.get(EXE_NAME), "sha_url": assets.get(EXE_NAME + ".sha256")}
+            "exe_url": assets.get(EXE_NAME), "sha_url": assets.get(EXE_NAME + ".sha256"),
+            "sig_url": assets.get(EXE_NAME + ".minisig")}
 
 
 def download(info, progress=None):
@@ -56,6 +58,9 @@ def download(info, progress=None):
     want = _get(info["sha_url"]).decode("ascii", "replace").split()[0].strip().lower()
     if not re.fullmatch(r"[0-9a-f]{64}", want):
         raise RuntimeError("The update's checksum file is invalid.")
+    if registry.PUBLIC_KEY and not info.get("sig_url"):
+        raise RuntimeError("This update isn't signed, so it was not installed.")
+    sig = _get(info["sig_url"]).decode("utf-8", "replace") if registry.PUBLIC_KEY else ""
     folder = os.path.dirname(os.path.abspath(sys.executable))
     part = os.path.join(folder, EXE_NAME + ".download")
     h = hashlib.sha256()
@@ -79,6 +84,12 @@ def download(info, progress=None):
     if h.hexdigest() != want:
         os.remove(part)
         raise RuntimeError("The download didn't match its checksum, so it was thrown away. Try again later.")
+    if registry.PUBLIC_KEY:
+        with open(part, "rb") as f:
+            ok = registry.verify_file(f.read(), sig)
+        if not ok:
+            os.remove(part)
+            raise RuntimeError("The update's signature is wrong, so it was thrown away.")
     return part
 
 

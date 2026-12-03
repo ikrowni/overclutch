@@ -723,9 +723,9 @@ def compute_bars(steps, dv):
 
 
 class MiniTimeline(tk.Canvas):
-    def __init__(self, parent, steps, dv, width=260, height=40):
+    def __init__(self, parent, steps, dv, width=260, height=40, empty="No steps yet"):
         super().__init__(parent, width=width, height=px(height), bg=bg_of(parent), highlightthickness=0, bd=0)
-        self.steps, self.dv = steps, dv
+        self.steps, self.dv, self.empty = steps, dv, empty
         self.bind("<Configure>", lambda e: self.draw())
 
     def draw(self):
@@ -734,7 +734,7 @@ class MiniTimeline(tk.Canvas):
         rrect(self, 0, 0, w, h, px(9), fill="#101113", outline="#222429")
         bars, order, total = compute_bars(self.steps, self.dv)
         if not order:
-            self.create_text(w / 2, h / 2, text="Conditional · picks left/right by stick", fill=DIM, font=F["small"])
+            self.create_text(w / 2, h / 2, text=self.empty, fill=DIM, font=F["small"])
             return
         total = max(total, 1)
         rows = len(order)
@@ -752,13 +752,13 @@ class MiniTimeline(tk.Canvas):
 class PianoRoll(tk.Canvas):
     LBL = 118
 
-    def __init__(self, parent, steps, dv, mappings, on_hover=None):
+    def __init__(self, parent, steps, dv, mappings, on_hover=None, tick=TICK_MS):
         self.rows_h = px(28)
         bars, order, total = compute_bars(steps, dv)
         h = px(20) + max(1, len(order)) * self.rows_h + px(28)
         super().__init__(parent, height=h, bg=bg_of(parent), highlightthickness=0, bd=0)
         self.bars, self.order, self.total, self.mappings = bars, order, total, mappings
-        self.on_hover = on_hover
+        self.on_hover, self.tick = on_hover, tick     # tick: one game tick in ms, 0 = no grid
         self.bind("<Configure>", lambda e: self.draw())
         self.bind("<Motion>", self._motion)
         self.bind("<Leave>", lambda e: on_hover and on_hover(None))
@@ -777,11 +777,11 @@ class PianoRoll(tk.Canvas):
         X = lambda t: lx + t / total * span
         bottom = top + len(self.order) * self.rows_h
         # game-tick grid
-        tick_px = TICK_MS / total * span
-        if tick_px >= px(9):
+        tick_px = self.tick / total * span
+        if self.tick and tick_px >= px(9):
             n = 0
-            while n * TICK_MS <= total:
-                x = X(n * TICK_MS)
+            while n * self.tick <= total:
+                x = X(n * self.tick)
                 self.create_line(x, top - px(4), x, bottom + px(2), fill="#1a1b1e")
                 n += 1
         # axis labels
@@ -810,7 +810,7 @@ class PianoRoll(tk.Canvas):
             cy = top + i * self.rows_h + self.rows_h / 2
             x0, x1 = X(a), max(X(a) + px(4), X(b))
             col = key_color(k)
-            short = (b - a) < TICK_MS and not op
+            short = (b - a) < self.tick - 0.02 and not op
             if short:
                 rrect(self, x0 - px(3), cy - px(10), x1 + px(3), cy + px(10), px(7), fill="", outline=WARN, width=1.5)
             rrect(self, x0, cy - px(7), x1, cy + px(7), px(5), fill=col, outline="")
@@ -825,10 +825,10 @@ class PianoRoll(tk.Canvas):
         for x0, y0, x1, y1, k, a, b, op, short in self.hit:
             if x0 <= e.x <= x1 and y0 <= e.y <= y1:
                 d = b - a
-                msg = f"{pretty(k)} → {pretty(self.mappings.get(k, k))}   ·   down at {a:g} ms, held {d:g} ms " \
-                      f"({d / TICK_MS:.1f} game ticks)" + ("   ·   still held at end" if op else "")
+                msg = f"{pretty(k)} → {pretty(self.mappings.get(k, k))}   ·   down at {round(a, 2):g} ms, held {round(d, 2):g} ms " + \
+                      (f"({d / self.tick:.1f} game ticks)" if self.tick else "") + ("   ·   still held at end" if op else "")
                 if short:
-                    msg += "   ⚠ shorter than one game tick (8.3 ms) — the game may miss it"
+                    msg += f"   ⚠ shorter than one game tick ({self.tick:.1f} ms) — the game may miss it"
                 self.on_hover(msg)
                 return
         self.on_hover(None)

@@ -9,11 +9,16 @@ Set-Location $PSScriptRoot
 $ver = (Select-String -Path app.py -Pattern '^APP_VERSION = "(.+)"').Matches[0].Groups[1].Value
 Write-Host "Building Overclutch $ver"
 
+python -c "import lupa.lua54"
+if ($LASTEXITCODE -ne 0) { throw "lupa is missing (pip install lupa), so scripts would not work" }
+
 # PyInstaller logs to stderr; Windows PowerShell would treat that as an error, so judge by exit code only
 $ErrorActionPreference = "Continue"
 pyinstaller --noconfirm --clean --onefile --windowed --name Overclutch `
-    --icon "$PSScriptRoot\icon.ico" --add-data "$PSScriptRoot\default_data.json;." `
-    --workpath "$PSScriptRoot\build" --specpath "$PSScriptRoot\build" --distpath "$PSScriptRoot\dist" app.py 2>&1 |
+    --icon "$PSScriptRoot\icon.ico" --add-data "$PSScriptRoot\default_data.json;." --add-data "$PSScriptRoot\packs\policy.json;." --add-data "$PSScriptRoot\THIRD_PARTY.txt;." `
+    --workpath "$PSScriptRoot\build" --specpath "$PSScriptRoot\build" --distpath "$PSScriptRoot\dist" --hidden-import lupa.lua54 --exclude-module lupa.lua51 --exclude-module lupa.lua52 `
+    --exclude-module lupa.lua53 --exclude-module lupa.lua55 --exclude-module lupa.luajit20 --exclude-module lupa.luajit21 `
+    app.py 2>&1 |
     ForEach-Object { "$_" } | Select-Object -Last 3
 $ErrorActionPreference = "Stop"
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
@@ -24,6 +29,13 @@ Write-Host "dist\Overclutch.exe  sha256 $hash"
 
 if ($Release) {
     if (-not $Notes) { $Notes = "Overclutch $ver" }
-    gh release create "v$ver" dist\Overclutch.exe dist\Overclutch.exe.sha256 --title "Overclutch $ver" --notes $Notes
+    $files = @("dist\Overclutch.exe", "dist\Overclutch.exe.sha256")
+    if (Select-String -Path registry.py -Pattern '^PUBLIC_KEY = ".+"' -Quiet) {
+        # sign with: minisign -S -m dist\Overclutch.exe   (the updater refuses unsigned files once a key is set)
+        $sig = Get-Item dist\Overclutch.exe.minisig -ErrorAction SilentlyContinue
+        if (-not $sig -or $sig.LastWriteTime -lt (Get-Item dist\Overclutch.exe).LastWriteTime) { throw "Sign dist\Overclutch.exe first" }
+        $files += "dist\Overclutch.exe.minisig"
+    }
+    gh release create "v$ver" @files --title "Overclutch $ver" --notes $Notes
     if ($LASTEXITCODE -ne 0) { throw "gh release failed" }
 }
