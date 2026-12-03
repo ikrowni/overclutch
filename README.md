@@ -1,0 +1,48 @@
+# Overclutch
+
+A macro studio for Windows. Bind controller buttons, keys or mouse buttons to timed sequences of keyboard and
+mouse input, tuned to the millisecond — built for Rocket League mechanics, usable with any game or app.
+
+## Download
+
+Grab **Overclutch.exe** from the [latest release](https://github.com/ikrowni/overclutch/releases/latest) and run it.
+No install and no Python needed. Once it's running, it updates itself: new versions show up in the sidebar with an
+**Update now** button.
+
+Windows may warn the first time ("Windows protected your PC") because the .exe isn't code-signed. Click
+**More info → Run anyway**. Some antivirus tools flag programs that send keypresses; add an exception if yours does.
+
+## Features
+
+- **Controller, keyboard and mouse hotkeys.** Xbox, PlayStation, Switch and generic USB pads, combos of up to three
+  buttons.
+- **Modifier layer.** Hold a button you don't use (like Back) to switch every hotkey to an alternate macro.
+- **Tap vs. hold.** One button, two macros: a quick tap runs one, holding runs the other.
+- **Precise timing editor.** Piano-roll view on a 120 Hz game-tick grid, warnings for presses too short for the game
+  to see, repeat-while-held, 2-stage macros, stick-direction pickers and optional humanized timing.
+- **Recorder.** Record keys and mouse with timings from anywhere, even in-game.
+- **Per-game profiles.** Macros switch on only while their game is the active window, with per-game key bindings.
+- **Tray app.** Keeps running when closed, optional start with Windows, master on/off key (F8).
+- **Backups, import/export.** Automatic backups and shareable `.ocmacro` files.
+
+Everything runs locally. The only network request is the update check against this repository's releases.
+
+## Your data
+
+Macros, settings and backups live in `%LOCALAPPDATA%\Overclutch`. Updating or replacing the .exe never touches them.
+If something goes wrong, `crash.log` in that folder has the details.
+
+## Building from source
+
+Requires Python 3.11+ on Windows (no third-party packages are needed to run it).
+
+```powershell
+python app.py                      # run from source
+python -m pip install pyinstaller
+.\build.ps1                        # builds dist\Overclutch.exe + its .sha256
+.\build.ps1 -Release -Notes "..."  # also publishes GitHub release v<APP_VERSION>
+```
+
+Bump `APP_VERSION` in `app.py` before releasing; the updater offers any release whose tag is newer than the running
+version. Each release must include `Overclutch.exe` and `Overclutch.exe.sha256` — updates without a matching checksum
+are refused.
