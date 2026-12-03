@@ -25,11 +25,13 @@ if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
 
 $hash = (Get-FileHash dist\Overclutch.exe -Algorithm SHA256).Hash.ToLower()
 [IO.File]::WriteAllText("$PSScriptRoot\dist\Overclutch.exe.sha256", $hash)
+# the same program installs itself when its name contains "Setup"
+Copy-Item dist\Overclutch.exe dist\Overclutch-Setup.exe -Force
 Write-Host "dist\Overclutch.exe  sha256 $hash"
 
 if ($Release) {
     if (-not $Notes) { $Notes = "Overclutch $ver" }
-    $files = @("dist\Overclutch.exe", "dist\Overclutch.exe.sha256")
+    $files = @("dist\Overclutch-Setup.exe", "dist\Overclutch.exe", "dist\Overclutch.exe.sha256")
     if (Select-String -Path registry.py -Pattern '^PUBLIC_KEY = ".+"' -Quiet) {
         # sign with: minisign -S -m dist\Overclutch.exe   (the updater refuses unsigned files once a key is set)
         $sig = Get-Item dist\Overclutch.exe.minisig -ErrorAction SilentlyContinue

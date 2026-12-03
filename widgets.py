@@ -1,5 +1,5 @@
 """Custom-drawn Tk widgets (no third-party packages). Flat, neutral panels with one accent colour."""
-import math
+import math, struct, zlib
 import tkinter as tk
 import tkinter.font as tkfont
 
@@ -124,6 +124,67 @@ def rrect(c, x0, y0, x1, y1, r, **kw):
     pts = [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1, x1 - r, y1, x0 + r, y1,
            x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]
     return c.create_polygon(pts, smooth=True, **kw)
+
+
+_smooth = {}
+
+
+def smooth(master, w, h, *shapes):
+    """A picture with clean edges, which a Tk canvas can't draw by itself. Each shape is a rounded box
+    (x0, y0, x1, y1, radius, color); a circle is a box with a radius of half its size."""
+    key = (str(master.tk), w, h, shapes)
+    img = _smooth.get(key)
+    if img is None:
+        px_ = [[0.0, 0.0, 0.0, 0.0] for _ in range(w * h)]          # premultiplied r, g, b, a
+        for x0, y0, x1, y1, r, color in shapes:
+            col, cx, cy, hx, hy = _rgb(color), (x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / 2, (y1 - y0) / 2
+            for y in range(max(0, int(y0) - 1), min(h, int(y1) + 2)):
+                for x in range(max(0, int(x0) - 1), min(w, int(x1) + 2)):
+                    qx, qy = abs(x + .5 - cx) - hx + r, abs(y + .5 - cy) - hy + r
+                    a = .5 - (math.hypot(max(qx, 0), max(qy, 0)) + min(max(qx, qy), 0) - r)
+                    if a > 0:
+                        a, p = min(a, 1.0), px_[y * w + x]
+                        for i in range(3):
+                            p[i] = p[i] * (1 - a) + col[i] * a
+                        p[3] = p[3] * (1 - a) + a
+        raw = b"".join(b"\0" + bytes(v for p in px_[y * w:y * w + w] for v in (
+            *(min(255, round(c / p[3])) if p[3] else 0 for c in p[:3]), round(p[3] * 255))) for y in range(h))
+
+        def chunk(t, d):
+            return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+        png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)) + \
+            chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+        if len(_smooth) > 500:
+            _smooth.clear()
+        img = _smooth[key] = tk.PhotoImage(master=master, data=png, format="png")
+    return img
+
+
+def disc(c, cx, cy, r, fill, ring=None, ring_w=0, **kw):
+    """A clean filled circle on a canvas, with an optional ring around it."""
+    R = r + ring_w
+    n = int(math.ceil(R * 2)) + 2
+    shapes = ((n / 2 - R, n / 2 - R, n / 2 + R, n / 2 + R, R, ring),) if ring else ()
+    img = smooth(c, n, n, *shapes, (n / 2 - r, n / 2 - r, n / 2 + r, n / 2 + r, r, fill))
+    c.keep = getattr(c, "keep", {})
+    i = c.create_image(cx, cy, image=img, **kw)
+    c.keep[img.name] = img          # Tk doesn't hold on to pictures itself
+    return i
+
+
+class Dot(tk.Canvas):
+    """Small status circle."""
+
+    def __init__(self, parent, color, size=10, bg=None):
+        super().__init__(parent, width=px(size), height=px(size), bg=bg or bg_of(parent), highlightthickness=0, bd=0)
+        self.size, self.color = px(size), None
+        self.set(color)
+
+    def set(self, color):
+        if color != self.color:
+            self.color, self.keep = color, {}
+            self.delete("all")
+            disc(self, self.size / 2, self.size / 2, self.size / 2 - .5, color)
 
 
 def grad_rrect(c, x0, y0, x1, y1, r, stops=GRAD, tags=()):
@@ -341,10 +402,11 @@ class Toggle(tk.Canvas):
         self.delete("all")
         w, h = self.w, self.h
         on = self.pos >= 0.5
-        rrect(self, 0, 0, w, h, h / 2, fill=ACCENT if on else "#2b2d32", outline="")
         k = h - px(6)
         x = px(3) + self.pos * (w - k - px(6))
-        self.create_oval(x, px(3), x + k, px(3) + k, fill=ON_ACCENT if on else "#9a9ea7", outline="")
+        self.img = smooth(self, w, h, (0, 0, w, h, h / 2, ACCENT if on else "#2b2d32"),
+                          (x, px(3), x + k, px(3) + k, k / 2, ON_ACCENT if on else "#9a9ea7"))
+        self.create_image(0, 0, image=self.img, anchor="nw")
 
 
 class Slider(tk.Canvas):
@@ -385,7 +447,7 @@ class Slider(tk.Canvas):
         if xv - x0 > 1:
             self.create_rectangle(x0, cy - px(2), xv, cy + px(2), fill=ACCENT, outline="")
         r = px(7)
-        self.create_oval(xv - r, cy - r, xv + r, cy + r, fill=TEXT, outline=BG, width=2)
+        disc(self, xv, cy, r, TEXT, BG, px(2))
 
 
 class Dropdown(tk.Canvas):
@@ -519,8 +581,17 @@ def tween(widget, steps, frame, done=None, ms=16):
     step(1)
 
 
+class Entry(tk.Entry):
+    """Text box with room between the text and its edges."""
+    PAD = 6
+
+    def pack(self, **kw):
+        kw["ipady"] = max(0, kw.get("ipady", 0) - px(self.PAD) + px(1))      # the room already adds some height
+        super().pack(**kw)
+
+
 def entry(parent, value, width=8, on_commit=None, font=None, justify="right"):
-    e = tk.Entry(parent, width=width, bg=FIELD, fg=TEXT, insertbackground=TEXT, relief="flat", bd=0,
+    e = Entry(parent, width=width, bg=FIELD, fg=TEXT, insertbackground=TEXT, relief="flat", bd=px(Entry.PAD),
                  font=font or F["body"], highlightthickness=1, highlightbackground=LINE, highlightcolor=ACCENT,
                  justify=justify, selectbackground=ACCENT_LINE)
     e.insert(0, str(value))
@@ -603,15 +674,12 @@ class HotkeyChip(tk.Canvas):
             n = hk[8:] if is_pad else ""
             g = px(20) if is_pad else 0
             w = f.measure(txt) + px(18) + (g + px(4) if is_pad else 0)
-            if held:
-                rrect(self, x, 0, x + w, h, px(4), fill=ACCENT, outline="")
-            else:
-                rrect(self, x, 0, x + w, h, px(4), fill=CARD_HI, outline=LINE_HI)
+            rrect(self, x, 1, x + w, h - 2, px(4), fill=ACCENT if held else CARD_HI, outline=ACCENT if held else LINE_HI)
             tx = x + px(9)
             if is_pad:
                 cx, cy, r = x + px(4) + g / 2, h / 2, g / 2
                 if n in FACE:
-                    self.create_oval(cx - r, cy - r, cx + r, cy + r, fill=FACE[n], outline="")
+                    disc(self, cx, cy, r, FACE[n])
                     self.create_text(cx, cy, text=n.upper(), fill="#fff", font=F["smallsemi"])
                     txt = {"a": "A Button", "b": "B Button", "x": "X Button", "y": "Y Button"}[n]
                     w = f.measure(txt) + px(18) + g + px(4)
@@ -731,7 +799,7 @@ class MiniTimeline(tk.Canvas):
     def draw(self):
         self.delete("all")
         w, h = self.winfo_width(), self.winfo_height()
-        rrect(self, 0, 0, w, h, px(9), fill="#101113", outline="#222429")
+        rrect(self, 0, 0, w - 1, h - 1, px(9), fill="#101113", outline="#222429")
         bars, order, total = compute_bars(self.steps, self.dv)
         if not order:
             self.create_text(w / 2, h / 2, text=self.empty, fill=DIM, font=F["small"])
@@ -767,7 +835,7 @@ class PianoRoll(tk.Canvas):
     def draw(self):
         self.delete("all")
         w, h = self.winfo_width(), self.winfo_height()
-        rrect(self, 0, 0, w, h, px(12), fill="#0f1012", outline="#222429")
+        rrect(self, 0, 0, w - 1, h - 1, px(12), fill="#0f1012", outline="#222429")
         if not self.order:
             self.create_text(w / 2, h / 2, text="No key presses yet — add steps below", fill=DIM, font=F["small"])
             return

@@ -31,7 +31,7 @@ from tkinter import filedialog
 import engine
 import precision
 import logic
-import pages2, pages3
+import pages2, pages3, pages4, gif, install
 import registry
 import tray as traymod
 import updater
@@ -42,7 +42,7 @@ from widgets import (BG, SIDEBAR, CARD, CARD_HI, FIELD, LINE, LINE_HI, TEXT, MUT
                      TICK_MS, rrect, grad_rrect, key_color, hotkey_text, pretty_var, VAR_ORDER, bg_of, mix)
 
 APP_NAME = "Overclutch"
-APP_VERSION = "3.0.1"
+APP_VERSION = "3.1"
 HERE = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))  # bundled files when frozen
 DATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA", HERE), APP_NAME)
 OLD_DATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA", HERE), "GMA Rebuild")   # before the rename
@@ -63,22 +63,6 @@ def log_error(where, text):
     except Exception:
         pass
 MAX_BACKUPS = 20
-RL_CATS = ["Flips", "Dashes", "Flicks & Setups", "Aerial", "Legacy"]
-
-
-def rl_category(m):
-    i = m["id"].lower()
-    if i.startswith("old"):
-        return "Legacy"
-    if any(x in i for x in ("musty", "breezi", "mawkzy", "zap", "kuxir")):
-        return "Flicks & Setups"
-    if "dash" in i:
-        return "Dashes"
-    if "flip" in i:
-        return "Flips"
-    if any(x in i for x in ("stall", "reset")):
-        return "Aerial"
-    return "Custom"
 
 
 def fmt_ms(ms):
@@ -130,6 +114,14 @@ def migrate(d):
         p.setdefault("grid", 120)
     if "panic_key" not in s:
         s["panic_key"] = default_panic_key(d)
+    for k in ("shortcuts", "window_layouts"):          # features that were removed
+        d.pop(k, None)
+    for k in ("hotstrings", "clip_history", "blocked_apps", "show_desktop"):
+        s.pop(k, None)
+    for m in d["macros"]:
+        for sk in ("stage1", "stage2", "hold_steps", "release_steps"):
+            if m.get(sk):
+                m[sk] = [x for x in m[sk] if x.get("type") not in ("layout", "clip")]
     s["listening"] = True
     return d
 
@@ -207,7 +199,7 @@ def tk_key_name(e):
     return k if k in engine.KEYS else None
 
 
-class App(pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
+class App(pages4.GamePages, pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
     def __init__(self, start_hidden=False):
         super().__init__()
         W.S = self.winfo_fpixels("1i") / 96.0
@@ -331,7 +323,7 @@ class App(pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
         for n in self.nav.values():
             n.pack_forget()
         for k, n in self.nav.items():
-            if k not in ("practice", "desktop") or s.get("show_" + k, True):
+            if k != "practice" or s.get("show_" + k, True):
                 n.pack(fill="x", pady=1)
 
     def _build(self):
@@ -352,10 +344,12 @@ class App(pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
         label(brand, APP_NAME, ("Segoe UI Variable Display Semib", 14)).pack(side="left", padx=px(10))
         label(brand, APP_VERSION, F["small"], DIM).pack(side="left", pady=(px(4), 0))
 
+        self.game_slot = tk.Frame(s, bg=SIDEBAR)
+        self.game_slot.pack(fill="x", pady=(0, px(12)))
         self.nav = {}
         for key, text, icon in (("macros", "Macros", "macros"), ("profiles", "Games & Apps", "game"),
-                                ("timing", "Timing", "timing"), ("practice", "Practice", "play"),
-                                ("desktop", "Desktop", "layers"), ("settings", "Settings", "settings")):
+                                ("timing", "Shared waits", "timing"), ("practice", "Practice", "play"),
+                                ("settings", "Settings", "settings")):
             n = NavItem(s, text, ICONS[icon], lambda k=key: self.go(k))
             self.nav[key] = n
         self.show_nav()
@@ -368,8 +362,7 @@ class App(pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
         st.pack(fill="x")
         r1 = tk.Frame(st.inner, bg=CARD)
         r1.pack(fill="x")
-        self.pad_dot = tk.Canvas(r1, width=px(10), height=px(10), bg=CARD, highlightthickness=0)
-        self.pad_oval = self.pad_dot.create_oval(1, 1, px(9), px(9), fill=DIM, outline="")
+        self.pad_dot = W.Dot(r1, DIM)
         self.pad_dot.pack(side="left")
         self.pad_text = label(r1, "Looking for controller…", F["smallsemi"], MUTED)
         self.pad_text.pack(side="left", padx=px(8))
@@ -402,15 +395,16 @@ class App(pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
             self._prac_stop(False)
         self.store.save()
         self.view = view
+        self.game_menu()
         for k, n in self.nav.items():
             n.set_active(k == view or (view == "editor" and k == "macros") or (view == "keys" and k == "profiles")
-                         or (view == "lab" and k == "timing"))
+                         or (view == "lab" and k == "settings"))
         for w in self.main.winfo_children():
             w.destroy()
         self.cards, self.live_chips, self.stick_meter, self.scroll = {}, [], None, None
         self.live_pads = []
         self.log_box = None
-        self.lab_ui = self.prac_ui = self.clip_ui = None
+        self.lab_ui = self.prac_ui = None
         if view != "editor":
             self.editing = None
         getattr(self, "page_" + view)(**kw)
@@ -436,6 +430,13 @@ class App(pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
         label(left, title, F["title"]).pack(anchor="w")
         self.sub_label = label(left, sub, F["small"], DIM)
         self.sub_label.pack(anchor="w", pady=(px(2), 0))
+        sl = self.sub_label
+        sl.configure(justify="left")
+
+        def fit(e):      # long text wraps instead of pushing the buttons out
+            others = sum(w.winfo_reqwidth() + px(10) for w in head.winfo_children() if w is not left)
+            sl.configure(wraplength=max(px(200), e.width - others - px(16)))
+        head.bind("<Configure>", fit)
         return head
 
     def profiles(self):
@@ -468,7 +469,7 @@ class App(pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
                                                  ("Import a file…", self.import_macros),
                                                  ("Browse packs…", self.browse_packs)] + (
             [("Describe a macro…", self.describe_macro)] if self.mod("ai") else []), align_right=True)
-        add.pack(side="right", anchor="s", padx=(px(8), 0))
+        add.pack(side="right", anchor="s", padx=px(8))
         sb = tk.Frame(head, bg=FIELD, highlightthickness=1, highlightbackground=LINE, highlightcolor=VIOLET)
         sb.pack(side="right", anchor="s", padx=px(10), ipady=px(6))
         label(sb, ICONS["search"], F["iconsm"], DIM).pack(side="left", padx=(px(12), px(6)))
@@ -480,8 +481,6 @@ class App(pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
 
         fr = tk.Frame(body, bg=BG)
         fr.pack(fill="x", pady=(0, px(4)))
-        Dropdown(fr, self.profile_filter, [("All games & apps", "all")] + [(p["name"], p["id"]) for p in self.profiles()],
-                 self._pfilter, width=170, small=True).pack(side="left", padx=(0, px(10)))
         self.chip_btns = {}
         for f in ("All", "Enabled", "2-Stage", "Repeat"):
             b = Btn(fr, f, variant="chip", small=True, active=self.filter == f, command=lambda f=f: self._filter(f))
@@ -522,10 +521,6 @@ class App(pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
             b.set(active=k == f)
         self.render_cards()
 
-    def _pfilter(self, pid):
-        self.profile_filter = pid
-        self.render_cards()
-
     def _visible(self, m):
         q = self.query.strip().lower()
         if q and q not in m["name"].lower() and q not in m["id"].lower():
@@ -543,10 +538,8 @@ class App(pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
         return True
 
     def _group(self, m):
-        if m.get("profile") == "rocket_league":
-            c = rl_category(m)
-            return ("Rocket League · " + c) if self.profile_filter == "all" else c
-        return self.pname(m.get("profile"))
+        g, game = self.group_of(m), self.pname(m.get("profile"))
+        return g or game if self.profile_filter != "all" else f"{game} · {g}" if g else game
 
     def render_cards(self):
         for w in self.grid_area.winfo_children():
@@ -568,10 +561,9 @@ class App(pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
             return
         order = []
         for p in self.profiles():
-            if p["id"] == "rocket_league":
-                order += [("Rocket League · " + c) if self.profile_filter == "all" else c for c in RL_CATS + ["Custom"]]
-            else:
-                order.append(p["name"])
+            mine = [m for m in self.store.data["macros"] if m.get("profile") == p["id"] and self._visible(m)]
+            cats = sorted({self.group_of(m) for m in mine}, key=lambda c: (pages4.STARTER_GROUPS.index(c) if c in pages4.STARTER_GROUPS else 99, c == "", c))
+            order += list(dict.fromkeys(self._group(m) for c in cats for m in mine if self.group_of(m) == c))
         order += [g for g in groups if g not in order]
         for cat in order:
             if cat not in groups:
@@ -713,6 +705,10 @@ class App(pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
         name.pack(side="left")
         bd = self._badges(m, with_profile=self.profile_filter == "all" and m.get("profile") != "rocket_league")
         widgets = [row, bar, inner, name, chip, tg] + ([stat] if stat else [])
+        gi = self.gif_mark(inner, m)
+        if gi:
+            gi.pack(side="left", padx=(px(8), 0))
+            widgets.append(gi)
         if bd:
             b = Badges(inner, bd)
             b.pack(side="left", padx=(px(12), 0))
@@ -821,6 +817,7 @@ class App(pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
             ("Timing tools…", lambda: self.timing_tools(m)), ("Check timing", lambda: self.check_timing(m)),
             ("Explain in words…", lambda: self.explain_macro(m)), (None, None), ("Export…", lambda: self.export_macro(m)),
             ("Export to AutoHotkey…", lambda: self.export_ahk(m)),
+            ("Put in a group…", lambda: self.set_group(m)),
             ("Duplicate", lambda: self.duplicate(m)), (None, None), ("!Delete macro", lambda: self.delete_macro(m))],
             align_right=True)
         more.pack(side="right")
@@ -925,6 +922,7 @@ class App(pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
         if p and logic.scope_rank(p):
             label(body, "Only runs while " + self._where(p) + " is in front.", F["small"], DIM).pack(
                 anchor="w", pady=(0, px(12)))
+        self.gif_panel(body, m)
         if m["type"] == "conditional":
             self._conditional_panel(body, m)
             return
@@ -1176,7 +1174,7 @@ class App(pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
             n = len(a[0]) - len(b[0])
             summary.configure(text=f"{fmt_ms(round(a[1], 2))} \u2192 {fmt_ms(round(b[1], 2))}" +
                               (f"  ·  {n} inputs removed" if n > 0 else "") +
-                              ("  ·  timing variables here become plain waits" if uses_var else ""))
+                              ("  ·  shared waits here become plain waits" if uses_var else ""))
 
         def num(key, unit, lo, hi, text):
             label(opts, text, F["small"], MUTED).pack(side="left", padx=(0, px(6)))
@@ -1278,7 +1276,7 @@ class App(pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
         xx = mid + x * (mid - px(10))
         side = "LEFT" if x < -dz else "RIGHT"
         col = W.grad_at(0.2) if abs(x) > dz else "#ffffff"
-        c.create_oval(xx - px(9), cy - px(9), xx + px(9), cy + px(9), fill=col, outline="")
+        W.disc(c, xx, cy, px(9), col)
         c.create_text(w - px(4), px(8), text=f"→ runs {side}", fill=MUTED, font=F["small"], anchor="e")
 
     def _mappings(self, m):
@@ -1295,9 +1293,7 @@ class App(pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
                   "scroll": ("#202227", MUTED, "", "Scroll"),
                   "launch": ("#1b2420", "#8fd1b4", ICONS["game"], "Open"),
                   "open_url": ("#1b2420", "#8fd1b4", W.INFO, "Link"),
-                  "window": ("#1b2420", "#8fd1b4", ICONS["layers"], "Window"),
-                  "layout": ("#1b2420", "#8fd1b4", ICONS["layers"], "Layout"),
-                  "clip": ("#1b2420", "#8fd1b4", ICONS["copy"], "Paste")}
+                  "window": ("#1b2420", "#8fd1b4", ICONS["layers"], "Window")}
 
     def build_stage(self, m, sk):
         holder = self.stage_boxes[sk]
@@ -1384,7 +1380,7 @@ class App(pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
         dk = "jump" if "jump" in mp else "space"
         for text, tpl in (("Press", {"type": "press", "key": dk}), ("Release", {"type": "release", "key": dk}),
                           ("Tap", {"type": "tap", "key": dk, "hold_ms": 10}), ("Wait", {"type": "delay", "ms": 10}),
-                          ("Timing var", {"type": "delay_var", "var": next(iter(dv), ""),
+                          ("Shared wait", {"type": "delay_var", "var": next(iter(dv), ""),
                                           "default_ms": next(iter(dv.values()), 0)}),
                           ("Type text", {"type": "text", "text": "Hello"}),
                           ("Move mouse", {"type": "mouse_move", "x": 0, "y": 0}),
@@ -1392,7 +1388,7 @@ class App(pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
             Btn(add, text, ICONS["add"], lambda tpl=tpl: self._insert(m, sk, dict(tpl)), "dashed", small=True).pack(
                 side="left", padx=(0, px(6)))
         if (self.store.profile(m.get("profile")) or {}).get("kind") == "app":
-            more = Btn(add, "Desktop", ICONS["add"], None, "dashed", small=True)
+            more = Btn(add, "Open app", ICONS["add"], None, "dashed", small=True)
             more.command = lambda: W.popup_menu(more, [(t, lambda tpl=tpl: self._insert(m, sk, dict(tpl)))
                                                        for t, tpl in self.DESKTOP_STEPS])
             more.pack(side="left")
@@ -1438,8 +1434,7 @@ class App(pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
         key_label = lambda v: (pretty(v) if len(v) > 1 else v.upper()) + (f"  ({pretty(mp[v])})" if v in mp else "")
         if ty in ("press", "release", "tap"):
             k = s["key"]
-            dot = tk.Canvas(inner, width=px(10), height=px(10), bg=bgc, highlightthickness=0)
-            dot.create_oval(0, 0, px(10), px(10), fill=key_color(k), outline="")
+            dot = W.Dot(inner, key_color(k))
             dot.pack(side="left", padx=(0, px(8)))
             Dropdown(inner, k, actions, lambda v: upd(key=v), width=230, small=True, label_fn=key_label).pack(
                 side="left")
@@ -1468,7 +1463,7 @@ class App(pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
             Btn(inner, "Pick spot", "", lambda: self._pick_spot(upd), small=True).pack(side="left", padx=px(10))
         elif ty == "scroll":
             num_field("clicks", 1, "clicks  (negative = down)", width=4)
-        elif ty in ("launch", "open_url", "window", "layout", "clip"):
+        elif ty in ("launch", "open_url", "window"):
             self.desktop_step_fields(inner, s, upd)
         btns = tk.Frame(inner, bg=bgc)
         btns.pack(side="right")
@@ -1691,9 +1686,11 @@ class App(pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
                "profile": {"name": p.get("name", "Global"), **{k: p.get(k, []) for k in ("exes", "titles", "classes", "exclude")},
                            "kind": p.get("kind", "game"), "grid": p.get("grid", 120)}}
         doc["layers"] = [l for l in self._layers() if any(x.get("layer") == l["id"] for x in pack_macros)]
+        doc["media"], big = gif.pack(self.gif_dir(), {x["gif"] for x in pack_macros if x.get("gif")})
         with open(path, "w", encoding="utf-8") as f:
             json.dump(doc, f, indent=2)
-        self.toast(f"Exported {os.path.basename(path)}", OK)
+        self.toast("Exported. The GIF was too big to share, so it was left out" if big else
+                   f"Exported {os.path.basename(path)}", WARN if big else OK)
 
     def import_macros(self):
         paths = filedialog.askopenfilenames(parent=self, title="Import macros",
@@ -1708,6 +1705,7 @@ class App(pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
                     doc = json.load(f)
                 if doc.get("format") not in ("overclutch-macro", "gma-rebuild-macro"):
                     raise ValueError("not an Overclutch macro file")
+                doc = registry.clean_file(doc)
             except Exception as ex:
                 self.toast(f"Couldn't import {os.path.basename(path)}: {ex}", DANGER)
                 continue
@@ -1722,7 +1720,7 @@ class App(pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
         doc = copy.deepcopy(doc)
         cut = registry.drop_unsafe(doc)      # a file from someone else may not start programs or open links
         if cut:
-            self.log(f"Left out {cut} step{'s' if cut != 1 else ''} that open programs, links or layouts")
+            self.log(f"Left out {cut} step{'s' if cut != 1 else ''} that open programs or links")
         pinfo = doc.get("profile") or {}
         p = next((x for x in d["profiles"] if x["name"].lower() == pinfo.get("name", "").lower()), None)
         if not p:
@@ -1741,9 +1739,13 @@ class App(pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
         for k, v in (doc.get("delay_vars") or {}).items():
             d["delay_vars"].setdefault(k, v)
         idmap = {x["id"]: f"custom_{uuid.uuid4().hex[:8]}" for x in doc.get("macros", [])}
+        gifs = gif.unpack(self.gif_dir(), doc.get("media"))
         for x in doc.get("macros", []):
             x = copy.deepcopy(x)
             x["id"] = idmap[x["id"]]
+            pic = x.pop("gif", None)
+            if pic in gifs:
+                x["gif"] = gifs[pic]
             for side in ("left", "right"):
                 if x.get(side) in idmap:
                     x[side] = idmap[x[side]]
@@ -2141,8 +2143,7 @@ class App(pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
                     tk.Frame(b.inner, bg=LINE, height=1).pack(fill="x", padx=px(12))
                 r = tk.Frame(b.inner, bg=CARD)
                 r.pack(fill="x", padx=px(14), pady=px(10))
-                dot = tk.Canvas(r, width=px(12), height=px(12), bg=CARD, highlightthickness=0)
-                dot.create_oval(0, 0, px(12), px(12), fill=key_color(act), outline="")
+                dot = W.Dot(r, key_color(act), 12)
                 dot.pack(side="left", padx=(0, px(14)))
                 t = tk.Frame(r, bg=CARD)
                 t.pack(side="left", fill="x", expand=True)
@@ -2176,40 +2177,12 @@ class App(pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
         self.prompt("New action", "Name for the game action (e.g. ball_cam)", done, "Create")
 
     # ------------------------------------------------------------------ timing page
-    def page_timing(self):
-        sc, body = self.new_scroll()
-        head = self.header(body, "Timing", "Shared timing values. Changes apply instantly — no restart needed.")
-        Btn(head, "Timing lab", None, lambda: self.go("lab")).pack(side="right", anchor="s")
-        dv = self.store.data["delay_vars"]
-        users = {}
-        for m in self.store.data["macros"]:
-            for s in logic.all_steps(m):
-                if s["type"] == "delay_var":
-                    users.setdefault(s["var"], set()).add(m["name"])
-        groups = {}
-        for k in dv:
-            g = ("Wall Dash (Tight)" if k.startswith("wd_") else "Horse Dash" if k.startswith("horse") else
-                 "Flicks" if any(x in k for x in ("breezi", "mawkzy", "zap")) else "Shared")
-            groups.setdefault(g, []).append(k)
-        for g in ("Wall Dash (Tight)", "Horse Dash", "Flicks", "Shared"):
-            if g not in groups:
-                continue
-            label(body, g, F["caps"], MUTED).pack(anchor="w", pady=(px(10), px(8)))
-            b = Box(body, fill=CARD, radius=16, pad=8)
-            b.pack(fill="x", pady=(0, px(10)))
-            for n, k in enumerate(sorted(groups[g], key=lambda k: (VAR_ORDER.index(k) if k in VAR_ORDER else 99, k))):
-                if n:
-                    tk.Frame(b.inner, bg=LINE, height=1).pack(fill="x", padx=px(12))
-                self._var_row(b.inner, k, dv, sorted(users.get(k, ())))
-        Btn(body, "Add timing variable", ICONS["add"], self._add_var, "dashed", small=True).pack(anchor="w",
-                                                                                              pady=px(10))
-
-    def _var_row(self, parent, k, dv, used):
+    def _var_row(self, parent, k, dv, used, hz=0):
         r = tk.Frame(parent, bg=CARD)
         r.pack(fill="x", padx=px(14), pady=px(12))
         t = tk.Frame(r, bg=CARD)
         t.pack(side="left", fill="x", expand=True)
-        label(t, pretty_var(k, with_group=False), F["semi"]).pack(anchor="w")
+        label(t, pretty_var(k), F["semi"]).pack(anchor="w")
         label(t, ("Used by " + ", ".join(used)) if used else "Not used yet", F["small"], DIM, anchor="w",
               wraplength=px(360), justify="left").pack(anchor="w")
         val = dv[k]
@@ -2218,13 +2191,12 @@ class App(pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
         tick.pack(side="right")
         label(r, "ms", F["small"], DIM).pack(side="right", padx=(px(6), px(10)))
         ev = tk.StringVar(value=str(val))
-        e = tk.Entry(r, textvariable=ev, width=6, bg=FIELD, fg=TEXT, insertbackground=TEXT, relief="flat",
-                     font=F["semi"], justify="right", highlightthickness=1, highlightbackground=LINE,
-                     highlightcolor=VIOLET, bd=0)
+        e = entry(r, "", width=6, font=F["semi"])
+        e.configure(textvariable=ev)
         e.pack(side="right", ipady=px(5))
 
         def show(v):
-            tick.configure(text=f"≈ {v / TICK_MS:.1f} ticks")
+            tick.configure(text=f"≈ {v * hz / 1000:.1f} ticks" if hz else "")
 
         def from_slider(v, final):
             v = int(v)
@@ -2258,7 +2230,7 @@ class App(pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
                 self.store.data["delay_vars"][name] = 50
                 self.store.save()
                 self.go("timing")
-        self.prompt("New timing variable", "Name (e.g. my_flick_delay_ms)", done, "Create")
+        self.prompt("New shared wait", "Name (for example: combo gap)", done, "Create")
 
     # ------------------------------------------------------------------ timing lab
     LAB_SOURCES = (("live", "Real macros"), ("bench", "Benchmark"), ("delivery", "Delivery"))
@@ -2272,7 +2244,7 @@ class App(pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
         sc, body = self.new_scroll()
         bar = tk.Frame(body, bg=BG)
         bar.pack(fill="x", pady=(0, px(10)))
-        Btn(bar, "Timing", ICONS["back"], lambda: self.go("timing"), "ghost", small=True).pack(side="left")
+        Btn(bar, "Settings", ICONS["back"], lambda: self.go("settings"), "ghost", small=True).pack(side="left")
         head = self.header(body, "Timing lab", "How close every input lands to when it should.")
         Btn(head, "Export CSV…", None, self._lab_export).pack(side="right", anchor="s", padx=(px(8), 0))
         run = Btn(head, "Run benchmark", ICONS["play"], self._lab_run, "primary", width=px(170))
@@ -2571,11 +2543,12 @@ class App(pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
 
         b = section("More pages and control")
         self.api_rows(row, b)
-        for key, t, sub in (("practice", "Practice page", "Train your own timing. Sends nothing."),
-                            ("desktop", "Desktop page", "Text shortcuts, window layouts and clipboard history.")):
-            r = row(b, t, sub)
-            Toggle(r, s.get("show_" + key, True), lambda v, key=key: (self._setting("show_" + key, v),
-                                                                     self.show_nav())).pack(side="right")
+        r = row(b, "Practice page", "Train your own timing. Sends nothing.")
+        Toggle(r, s.get("show_practice", True), lambda v: (self._setting("show_practice", v), self.show_nav())).pack(
+            side="right")
+
+        r = row(b, "Timing lab", "Shows how exactly your macros hit their times on this PC.")
+        Btn(r, "Open", None, lambda: self.go("lab"), small=True).pack(side="right")
 
         b = section("Extras")
         self.extras_rows(row, b)
@@ -2823,8 +2796,7 @@ class App(pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
         t.attributes("-alpha", 0.0)
         f = tk.Frame(t, bg="#1d1f23", highlightthickness=1, highlightbackground=LINE_HI)
         f.pack()
-        d = tk.Canvas(f, width=px(10), height=px(10), bg="#1d1f23", highlightthickness=0)
-        d.create_oval(0, 0, px(10), px(10), fill=color, outline="")
+        d = W.Dot(f, color)
         d.pack(side="left", padx=(px(14), px(8)), pady=px(12))
         label(f, msg, F["semi"]).pack(side="left", padx=(0, px(16)))
         t.update_idletasks()
@@ -2996,9 +2968,9 @@ class App(pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
         self.phase2_tick()
         now = time.time()
         if pad is not None:     # slow "breathing" dot while a controller is connected
-            self.pad_dot.itemconfigure(self.pad_oval, fill=mix(OK, "#1f4d38", (math.sin(now * 2.4) + 1) / 4))
+            self.pad_dot.set(mix(OK, "#1f4d38", (math.sin(now * 2.4) + 1) / 4))
         else:
-            self.pad_dot.itemconfigure(self.pad_oval, fill=WARN)
+            self.pad_dot.set(WARN)
         new = {h for h in held - self._prev_held if h.startswith("gamepad_")}
         self._prev_held = set(held)
         if new:
@@ -3256,8 +3228,8 @@ class KeyButton(tk.Canvas):
             grad_rrect(self, 0, 0, w, h, px(10))
             self.create_text(w / 2, h / 2, text="Press a key…", fill="#fff", font=F["semi"])
             return
-        rrect(self, 0, px(3), w, h + px(3), px(10), fill="#0a0a0f", outline="")
-        rrect(self, 0, 0, w, h, px(10), fill="#26282d" if self.hover else "#1d1f23",
+        rrect(self, 0, px(3), w - 1, h + px(2), px(10), fill="#0a0a0f", outline="")
+        rrect(self, 0, 0, w - 1, h, px(10), fill="#26282d" if self.hover else "#1d1f23",
               outline=VIOLET if self.hover else LINE_HI)
         txt = pretty(self.value) if len(self.value) > 1 else self.value.upper()
         self.create_text(w / 2, h / 2, text=txt, fill=TEXT, font=F["semi"])
@@ -3353,6 +3325,15 @@ def acquire_single_instance(wait_s=0.0):
         time.sleep(0.25)
 
 
+def app_is_open():
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenMutexW.restype = ctypes.c_void_p
+    h = k32.OpenMutexW(0x100000, False, "Local\\Overclutch.SingleInstance")
+    if h:
+        k32.CloseHandle(ctypes.c_void_p(h))
+    return bool(h)
+
+
 def show_running_copy():
     """Ask the copy that's already running to open its window (same message as clicking its tray icon)."""
     u32 = ctypes.windll.user32
@@ -3374,10 +3355,15 @@ def main():
     except Exception:
         pass
     threading.excepthook = _thread_error
+    if install.is_setup():
+        return install.run_setup(APP_VERSION, app_is_open)
+    if "--uninstall" in sys.argv:
+        return install.run_uninstall(app_is_open)
     if not acquire_single_instance(wait_s=15 if "--updated" in sys.argv else 0):
         show_running_copy()
         return
     updater.cleanup_old()
+    install.note_version(APP_VERSION)
     try:
         traymod.migrate_startup(None if getattr(sys, "frozen", False) else os.path.abspath(__file__))
     except Exception:

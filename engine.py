@@ -945,14 +945,14 @@ class Executor:
                 ok = self._emit(run, "mouse move", mouse_move, s.get("x", 0), s.get("y", 0))
             elif t == "scroll":
                 ok = self._emit(run, "scroll", mouse_scroll, s.get("clicks", 1))
-            elif t in ("launch", "open_url", "window", "layout", "clip"):
+            elif t in ("launch", "open_url", "window"):
                 ok = self._desktop_step(run, m, s)
             if not ok:
                 return False
         return True
 
     def _desktop_step(self, run, m, s):
-        """Windows and clipboard steps. They can be slow, so they run without the input lock."""
+        """Steps that open or move windows. They can be slow, so they run without the input lock."""
         import desktop
         t = s["type"]
         try:
@@ -962,24 +962,6 @@ class Executor:
                 desktop.open_url(s.get("url", ""))
             elif t == "window":
                 desktop.move_window(s.get("do", "left"))
-            elif t == "layout":
-                l = next((x for x in self.store.data.get("window_layouts", []) if x["name"] == s.get("name")), None)
-                if l:
-                    desktop.apply_layout(l["windows"])
-            elif t == "clip":
-                old = desktop.get_text()
-                if old:
-                    new = desktop.transform(old, s.get("do", "plain"))
-                    desktop.set_text(new, private=True)
-                    try:
-                        run.clock.restart()
-                        for k, d in (("ctrl", True), ("v", True), ("v", False), ("ctrl", False)):
-                            if not (self._key_event(run, k, d) and run.clock.wait(10)):
-                                return False
-                        run.clock.wait(200)      # the app reads the clipboard a moment later
-                    finally:
-                        if new != old:
-                            desktop.set_text(old, private=True)
         except Exception as ex:
             self.log(f"{m['name']}: {ex}")
         if run.stop.is_set():

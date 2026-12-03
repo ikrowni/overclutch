@@ -1,12 +1,12 @@
 # Overclutch
 
 A macro studio for Windows. Bind controller buttons, keys or mouse buttons to timed sequences of keyboard and
-mouse input, tuned to the millisecond — built for Rocket League mechanics, usable with any game or app.
+mouse input, tuned to the millisecond, for any game or app. Starter macros for Rocket League are included.
 
 ## Download
 
-Grab **Overclutch.exe** from the [latest release](https://github.com/ikrowni/overclutch/releases/latest) and run it.
-No install and no Python needed. Once it's running, it updates itself: new versions show up in the sidebar with an
+Grab **Overclutch-Setup.exe** from the [latest release](https://github.com/ikrowni/overclutch/releases/latest) and run
+it, or **Overclutch.exe** to use it without installing. No administrator rights and no Python needed. Once it's running, it updates itself: new versions show up in the sidebar with an
 **Update now** button.
 
 Windows may warn the first time ("Windows protected your PC") because the .exe isn't code-signed. Click
@@ -32,10 +32,12 @@ Windows may warn the first time ("Windows protected your PC") because the .exe i
 - **Administrator-window warning.** Windows silently drops input sent to apps with higher rights; Overclutch says so.
 - **Timing check.** Plays a macro without pressing anything and shows how closely each input lands on time.
 - **Undo/redo** in the editor (Ctrl+Z / Ctrl+Y).
-- **Practice.** Play a macro's inputs yourself and get a score, the timing of every press and one tip. Sends nothing.
+- **Practice.** Play a macro's inputs yourself and get a score (controller or keyboard), the timing of every press and one tip. Sends nothing.
 - **Flows.** Build a macro from blocks: play other macros, wait for a button, if / otherwise, repeat, count.
-- **Desktop tools.** Text shortcuts and clipboard history (both off until you switch them on), window layouts, and steps that open apps and links, move windows and paste changed text.
-- **Game rules.** Each game shows a risk level with its source. "One action per press" keeps a macro to one thing per
+- **Preview GIFs.** Add a GIF to a macro to show what it does. It travels with the macro when you share it.
+- **Organized by game.** Pick a game in the sidebar and everything shows only that game. Macros can be put in groups.
+- **App steps.** Open or switch to an app, open a link, move a window.
+- **Game rules.** Each game shows a short note on its rules, with the source. "One action per press" keeps a macro to one thing per
   press. Input sent by Overclutch is marked by Windows as synthetic and can be seen by games and anti-cheat.
 - **Local control.** A WebSocket on 127.0.0.1 (off by default, token needed) for a Stream Deck or scripts.
 - **Extras, all off until you switch them on:**

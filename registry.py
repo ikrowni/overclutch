@@ -133,15 +133,15 @@ def sha256(data):
 # ---------------------------------------------------------------- pack rules
 MAX_PACK = 512 * 1024
 TIERS = ("low", "medium", "high", "banned")
-TIER_TEXT = {"low": "Low risk", "medium": "Medium risk", "high": "High risk", "banned": "Do not use"}
+TIER_TEXT = {"low": "No known limits", "medium": "Check the rules", "high": "Online rules", "banned": "Not allowed online"}
 STEP_KEYS = {"press": {"key"}, "release": {"key"}, "tap": {"key", "hold_ms"}, "delay": {"ms"},
              "delay_var": {"var", "default_ms"}, "text": {"text"}, "mouse_move": {"x", "y"}, "scroll": {"clicks"},
-             "window": {"do"}, "clip": {"do"}}
+             "window": {"do"}}
 MACRO_KEYS = {"id", "name", "type", "enabled", "hotkey", "layer", "trigger", "profile", "humanize", "playback",
               "stage1", "stage2", "hold_steps", "release_steps", "stage1_repeat_while_held",
-              "stage2_repeat_while_held", "left", "right", "flow", "category", "description"}
-DOC_KEYS = {"format", "version", "macros", "delay_vars", "mappings", "profile", "layers", "pack"}
-UNSAFE_STEPS = ("launch", "open_url", "layout")     # these reach outside the game, so they never come from a file
+              "stage2_repeat_while_held", "left", "right", "flow", "category", "description", "group", "gif"}
+DOC_KEYS = {"format", "version", "macros", "delay_vars", "mappings", "profile", "layers", "pack", "media"}
+UNSAFE_STEPS = ("launch", "open_url", "layout", "clip")     # these reach outside the game, so they never come from a file
 MACRO_TYPES = ("simple", "staged", "conditional", "sequence", "flow")
 
 
@@ -208,6 +208,9 @@ def check_doc(doc):
             return f"{n}: unknown type"
         if set(m) - MACRO_KEYS:
             return f"{n}: unknown fields {', '.join(sorted(map(str, set(m) - MACRO_KEYS)))}"
+        if not all(isinstance(m.get(k), (str, type(None))) for k in ("layer", "trigger", "playback", "left", "right", "profile",
+                                                                     "group", "gif")):
+            return f"{n}: bad settings"
         hk = m.get("hotkey") or []
         if not isinstance(hk, list) or len(hk) > 3 or not all(isinstance(k, str) and len(k) < 40 for k in hk):
             return f"{n}: bad hotkey"
@@ -226,7 +229,13 @@ def check_doc(doc):
     if not isinstance(p, dict) or not isinstance(p.get("name", ""), str) or not all(
             isinstance(e, str) and "\\" not in e and "/" not in e for e in p.get("exes") or []):
         return "bad profile"
-    if not isinstance(doc.get("layers") or [], list):
+    for k in ("exes", "titles", "classes", "exclude"):
+        if not isinstance(p.get(k) or [], list) or not all(isinstance(e, str) and len(e) <= 300 for e in p.get(k) or []):
+            return "bad profile"
+    md = doc.get("media") or {}
+    if not isinstance(md, dict) or len(md) > 50 or not all(isinstance(v, str) and len(v) < 6_000_000 for v in md.values()):
+        return "bad pictures"
+    if not isinstance(doc.get("layers") or [], list) or not all(isinstance(l, dict) for l in doc.get("layers") or []):
         return "bad layers"
     return None
 
@@ -248,10 +257,33 @@ def drop_unsafe(doc):
     return n
 
 
+def clean_file(doc):
+    """A checked copy of a macro file picked by the user. Raises ValueError when it is damaged. Fields this version
+    doesn't know are left out, so a file from a newer version still comes in."""
+    try:
+        doc = {k: v for k, v in json.loads(json.dumps(doc)).items() if k in DOC_KEYS}
+        ms = doc["macros"]
+        drop_unsafe(doc)
+        for n, m in enumerate(ms):
+            m = ms[n] = {k: v for k, v in m.items() if k in MACRO_KEYS}
+            for sk in ("stage1", "stage2", "hold_steps", "release_steps"):
+                m[sk] = [{k: v for k, v in s.items() if k == "type" or k in STEP_KEYS.get(s["type"], ())}
+                         for s in m.get(sk) or []]
+                if not m[sk]:
+                    m.pop(sk)
+            m.setdefault("stage1", [])
+        err = check_doc(doc)
+    except (TypeError, AttributeError, KeyError, RecursionError):
+        err = "the file is damaged"
+    if err:
+        raise ValueError(err)
+    return doc
+
+
 def check_pack(entry, data, app_version, policy):
     """None when downloaded bytes match their index entry and follow the rules, else why not."""
     from updater import parse_version
-    if len(data) > MAX_PACK:
+    if len(data) > 16 * MAX_PACK:           # a pack may carry preview GIFs
         return "the pack is too big"
     if entry.get("sha256") and not hmac.compare_digest(str(entry["sha256"]).lower(), sha256(data)):
         return "the download doesn't match its checksum"

@@ -140,7 +140,7 @@ def actions_of(m):
                 out.append(("key", s["key"]))
             elif s["type"] == "text":
                 out += [("char", c) for c in s.get("text", "")]
-            elif s["type"] in ("mouse_move", "scroll", "launch", "open_url", "window", "layout", "clip"):
+            elif s["type"] in ("mouse_move", "scroll", "launch", "open_url", "window"):
                 out.append(("step", s))
     return out
 

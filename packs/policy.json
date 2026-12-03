@@ -2,7 +2,7 @@
   "version": 1,
   "games": [
     {"name": "Rocket League", "exes": ["RocketLeague.exe"], "tier": "high",
-     "summary": "Easy Anti-Cheat is required online, and RLCS rules ban macros that automate actions. Offline, training and LAN play started without anti-cheat are not affected.",
+     "summary": "Online play uses Easy Anti-Cheat, and official tournaments don't allow macros that automate actions. Offline play and training without anti-cheat aren't affected.",
      "source": "https://www.rocketleague.com/news/easy-anti-cheat-comes-to-rocket-league-on-pc-today"},
     {"name": "Counter-Strike 2", "exes": ["cs2.exe"], "tier": "banned",
      "summary": "Valve kicks players on its servers for automated movement inputs.",

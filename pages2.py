@@ -1,4 +1,4 @@
-"""Practice and Desktop pages, the flow editor, risk notes and the local control switch. Mixed into App."""
+"""Practice page, the flow editor, risk notes and the local control switch. Mixed into App."""
 import copy, os, secrets, threading, time, tkinter as tk, uuid, winsound
 import api, coach, desktop, engine, logic, registry
 import widgets as W
@@ -11,7 +11,6 @@ STICK_TEXT = {f"gamepad_{s}_{d}": f"{n} stick {d}" for s, n in (("ls", "Left"), 
               for d in ("up", "down", "left", "right")}
 TIER_COLOR = {"low": "gray", "medium": "blue", "high": "amber", "banned": "rose"}
 GRADE = {"good": OK, "close": WARN, "off": DANGER}
-SYNTHETIC = "Input sent by Overclutch is marked by Windows as synthetic and can be seen by games and anti-cheat."
 
 
 def input_name(k):
@@ -37,7 +36,7 @@ class GhostRoll(tk.Canvas):
     def draw(self):
         self.delete("all")
         w, h = self.winfo_width(), self.winfo_height()
-        rrect(self, 0, 0, w, h, px(6), fill="#0f1012", outline="#222429")
+        rrect(self, 0, 0, w - 1, h - 1, px(6), fill="#0f1012", outline="#222429")
         notes = self.res["notes"] if self.res else []
         extra = self.res["extra"] if self.res else []
         spans = [(p, r) for _, p, r in self.ref] + [n["hit"] for n in notes if n["hit"]] + [(p, r) for _, p, r in extra]
@@ -105,7 +104,7 @@ class Trend(tk.Canvas):
         near = min(range(n), key=lambda i: abs(pts[i][0] - at)) if n and at is not None else None
         for i, (x, y) in enumerate(pts):
             r = px(5 if i == near else 4)
-            self.create_oval(x - r, y - r, x + r, y + r, fill=W.ACCENT, outline=CARD, width=2)
+            W.disc(self, x, y, r - 1, W.ACCENT, CARD, px(2))
         if near is not None:
             r = self.rows[near]
             self.create_text(rx, px(10), anchor="e", fill=TEXT, font=F["small"], text=f"Attempt {near + 1} of {n}: "
@@ -116,44 +115,22 @@ class Phase2Pages:
     # ------------------------------------------------------------------ set-up and live updates
     def init_phase2(self):
         self.policy = registry.load_policy(self._here())
-        self._risk_seen, self._p2_next = set(), 0.0
+        self._risk_seen = set()
         self.prac = {"src": None, "on": False, "rec": False, "att": None, "res": None, "note": "", "bpm": 0}
         self.prac_ui = None
         self.server = None
-        d = self.store.data
-        self.clips = desktop.ClipHistory(os.path.join(self._data_dir(), "clipboard.bin"), self.blocked_apps)
-        self.hotstrings = desktop.Hotstrings(
-            lambda: self.store.data.get("shortcuts", []), lambda exe: exe not in {b.lower() for b in self.blocked_apps()},
-            self._type_shortcut)
-        self.clips.set_on(bool(d["settings"].get("clip_history")))
-        if d["settings"].get("api_on"):
+        try:                  # left over from a feature that was removed
+            os.remove(os.path.join(self._data_dir(), "clipboard.bin"))
+        except OSError:
+            pass
+        if self.store.data["settings"].get("api_on"):
             self._api(True, quiet=True)
-
-    def blocked_apps(self):
-        return self.store.data["settings"].get("blocked_apps", desktop.BLOCKED_APPS)
-
-    def in_game(self):
-        """Is a game (not a desktop app) in front?"""
-        act = engine.active_now(self.store.data, self.inputs)
-        return any(p["id"] in act and p.get("kind") != "app" and logic.scope_rank(p) for p in self.profiles())
 
     def phase2_tick(self):
         self._prac_tick()
-        now = time.time()
-        if now < self._p2_next:
-            return
-        self._p2_next = now + 0.3
-        want = bool(self.store.data["settings"].get("hotstrings")) and not self.in_game()
-        if want != self.hotstrings.on:
-            self.hotstrings.set_on(want)
-        ui = getattr(self, "clip_ui", None)
-        if ui and ui["box"].winfo_exists() and ui["sig"] != tuple(self.clips.items[:12]):
-            self._clip_rows()
 
     def phase2_stop(self):
         self._prac_stop(False)
-        self.hotstrings.set_on(False)
-        self.clips.set_on(False)
         self._api(False, quiet=True)
 
     # ------------------------------------------------------------------ practice
@@ -163,6 +140,7 @@ class Phase2Pages:
     def _prac_sources(self):
         out = [(r["name"], r["id"]) for r in self._prac_data()["refs"]]
         ms = [(m["name"], m["id"]) for m in self.store.data["macros"] if m["type"] not in ("conditional", "flow")
+              and self.profile_filter in ("all", m.get("profile"))
               and coach.notes_from_steps(self._prac_steps(m), self.store.data["delay_vars"])]
         return ([("--", "My recordings")] + out if out else []) + ([("--", "Macros")] + ms if ms else [])
 
@@ -182,7 +160,10 @@ class Phase2Pages:
         return coach.notes_from_steps(self._prac_steps(m), self.store.data["delay_vars"]), self._mappings(m)
 
     def _prac_map(self, notes, default):
-        mine = self._prac_data()["maps"].get(self.prac["src"], {})
+        pd = self._prac_data()
+        mine = pd["maps"].get(self.prac["src"], {})
+        if self._prac_dev() == "pad":
+            return self._prac_pad_map(notes, default)
         return {k: mine.get(k) or default.get(k, k) for k in coach.lanes(notes)}
 
     def page_practice(self):
@@ -205,9 +186,14 @@ class Phase2Pages:
             label(body, "Nothing to practise yet. Record your own, or make a macro first.", F["body"], DIM).pack(anchor="w")
             self.prac_ui = None
             return
+        label(row, "Play with", F["body"], MUTED).pack(side="left", padx=(0, px(8)))
+        Dropdown(row, self._prac_dev(), [("Controller", "pad"), ("Keyboard & mouse", "keys")], self._prac_set_dev, width=160,
+                 small=True).pack(side="left", padx=(0, px(20)))
         label(row, "Copy", F["body"], MUTED).pack(side="left", padx=(0, px(8)))
         Dropdown(row, pr["src"], src, self._prac_pick, width=300, small=True).pack(side="left")
-        label(row, "On time means within", F["body"], MUTED).pack(side="left", padx=(px(20), px(8)))
+        row = tk.Frame(body, bg=BG)
+        row.pack(fill="x", pady=(0, px(12)))
+        label(row, "On time means within", F["body"], MUTED).pack(side="left", padx=(0, px(8)))
         Dropdown(row, pd["tol"], [(f"{t} ms", t) for t in (4, 8, 12, 17, 25, 40)], self._prac_tol, width=90,
                  small=True).pack(side="left")
         label(row, "Metronome", F["body"], MUTED).pack(side="left", padx=(px(20), px(8)))
@@ -230,8 +216,12 @@ class Phase2Pages:
             r = tk.Frame(box, bg=CARD)
             r.pack(fill="x", padx=px(14), pady=px(6))
             label(r, input_name(k), F["semi"], width=24, anchor="w").pack(side="left")
-            Dropdown(r, v, opts, lambda val, k=k: self._prac_button(k, val), width=240, small=True,
-                     label_fn=input_name).pack(side="left")
+            Dropdown(r, v, opts, lambda val, k=k: (self._prac_button(k, val), self.refresh()), width=240, small=True,
+                     label_fn=lambda x: input_name(x) if x else "Not set").pack(side="left")
+            Btn(r, "Press to set", None, lambda k=k: self._prac_stop(False) or self.capture_combo(
+                f"Button for {input_name(k)}", "Press it on your controller or keyboard.",
+                lambda got, k=k: (self._prac_button(k, got[0]), self.go("practice")), max_keys=1), "ghost",
+                small=True).pack(side="left", padx=px(8))
 
     def _prac_pick(self, v):
         self._prac_stop(False)
@@ -245,7 +235,10 @@ class Phase2Pages:
         self._prac_draw()
 
     def _prac_button(self, lane, v):
-        self._prac_data()["maps"].setdefault(self.prac["src"], {})[lane] = v
+        if self._prac_dev() == "pad":
+            self._prac_pads()[lane] = v
+        else:
+            self._prac_data()["maps"].setdefault(self.prac["src"], {})[lane] = v
         self.store.save()
 
     def _prac_delete(self):
@@ -296,7 +289,8 @@ class Phase2Pages:
         back = {}
         if not pr["rec"]:
             for lane, b in self._prac_map(notes, default).items():
-                back.setdefault(b, lane)
+                if b:
+                    back.setdefault(b, lane)
         for t, name, down in self.inputs.read_trace():
             # clicks on Overclutch itself are not part of a take
             lane = (None if name in ("mouse_left", "mouse_right") and self.inputs.fg_exe in self._own_exes() else name) \
@@ -341,10 +335,14 @@ class Phase2Pages:
             return
         notes, _ = self._prac_ref()
         res = pr["res"]
+        unset = [k for k, v in self._prac_map(*self._prac_ref()).items() if not v]
         ui["status"].configure(fg=TEXT if pr["on"] else MUTED, text=(
             "Recording: play your inputs, then stop for a second." if pr["rec"] else
             "Listening. Play it as often as you like; every try is scored." if pr["on"] else
-            "Press Start, then play the inputs in your game or right here."))
+            "First set a button for: " + ", ".join(input_name(k) for k in unset) if unset else
+            "Press Start, then play the inputs in your game or right here." + (
+                " Controller ready." if self._prac_dev() == "pad" and self.inputs.controller is not None else
+                " No controller found." if self._prac_dev() == "pad" else "")))
         for w in ui["out"].winfo_children():
             w.destroy()
         box = tk.Frame(ui["out"], bg=CARD, highlightthickness=1, highlightbackground=LINE)
@@ -531,11 +529,11 @@ class Phase2Pages:
         if tier in ("high", "banned") and (tier == "banned" or registry.macro_actions(m) > 1):
             text = f"{g['name']}: {g['summary']}"
             self.log(text)
-            try:
-                self.tray.notify("Do not use macros here" if tier == "banned" else "Macros are risky here",
-                                 text + " " + SYNTHETIC)
-            except Exception:
-                pass
+            if tier == "banned":         # the rest is on the game's card, without a pop-up in the middle of a match
+                try:
+                    self.tray.notify("This game doesn't allow macros online", text)
+                except Exception:
+                    pass
         else:
             self._risk_seen.discard(pid)
 
@@ -546,8 +544,7 @@ class Phase2Pages:
         r = tk.Frame(parent, bg=CARD)
         r.pack(fill="x", pady=(px(14), 0))
         Badges(r, [(registry.TIER_TEXT[tier], TIER_COLOR[tier])]).pack(side="left")
-        tx = (g["summary"] + " " + SYNTHETIC) if g["name"] else \
-            "No rules on file for this game. Check its own rules before playing online. " + SYNTHETIC
+        tx = g["summary"] if g["name"] else "No rules on file. Check the game's own rules before playing online."
         label(r, tx, F["small"], MUTED, wraplength=px(720), justify="left").pack(side="left", padx=px(10))
         r = tk.Frame(parent, bg=CARD)
         r.pack(fill="x", pady=(px(8), 0))
@@ -561,120 +558,12 @@ class Phase2Pages:
         t.pack(side="left", padx=px(8))
         W.Tooltip(t, "Each press of a hotkey does the next single thing in its macro, and nothing more. "
                      "Flows and stick pickers don't run.")
-        if tier in ("high", "banned"):
+        if tier == "banned":
             ack = p.get("risk_ack")
             Btn(r, "Remind me" if ack else "Don't remind me", None, lambda: (
                 p.update(risk_ack=not ack), self.store.save(), self.refresh()), "ghost", small=True).pack(side="right")
         if g["source"]:
             Btn(r, "Read the rule", None, lambda: os.startfile(g["source"]), "ghost", small=True).pack(side="right")
-
-    # ------------------------------------------------------------------ desktop page
-    def page_desktop(self):
-        sc, body = self.new_scroll()
-        s = self.store.data["settings"]
-        self.header(body, "Desktop", "Text shortcuts, window layouts and clipboard history.")
-
-        def section(title, sub, key=None, change=None):
-            hd = tk.Frame(body, bg=BG)
-            hd.pack(fill="x", pady=(px(18), px(8)))
-            t = tk.Frame(hd, bg=BG)
-            t.pack(side="left", fill="x", expand=True)
-            label(t, title, F["h2"]).pack(anchor="w")
-            label(t, sub, F["small"], DIM, wraplength=px(760), justify="left").pack(anchor="w")
-            if key:
-                Toggle(hd, s.get(key), change).pack(side="right")
-            box = tk.Frame(body, bg=CARD, highlightthickness=1, highlightbackground=LINE)
-            box.pack(fill="x")
-            inner = tk.Frame(box, bg=CARD)
-            inner.pack(fill="x", padx=px(14), pady=px(12))
-            return inner
-
-        def set_(key):
-            def f(v):
-                s[key] = v
-                self.store.save()
-                self._p2_next = 0
-            return f
-        b = section("Text shortcuts", "Type a short word, then a space or punctuation, and it becomes the full text. "
-                    "{date}, {time} and {clipboard} are filled in. What you type is never saved, and this is off in "
-                    "games and in the apps listed below.", "hotstrings", set_("hotstrings"))
-        sc_ = self.store.data.setdefault("shortcuts", [])
-        for x in sc_:
-            r = tk.Frame(b, bg=CARD)
-            r.pack(fill="x", pady=px(3))
-
-            def commit(v, x=x, k="abbr"):
-                v = v.strip() if k == "abbr" else v.replace("\\n", "\n")
-                if v != x.get(k) and (v or k == "text"):
-                    x[k] = v[:30] if k == "abbr" else v[:4000]
-                    self.store.save()
-            entry(r, x.get("abbr", ""), width=14, on_commit=commit, justify="left").pack(side="left", ipady=px(5))
-            label(r, "→", F["body"], DIM).pack(side="left", padx=px(8))
-            entry(r, x.get("text", "").replace("\n", "\\n"), width=48, justify="left",
-                  on_commit=lambda v, c=commit: c(v, k="text")).pack(side="left", fill="x", expand=True, ipady=px(5))
-            Btn(r, "", ICONS["delete"], lambda x=x: (sc_.remove(x), self.store.save(), self.refresh()), "ghost",
-                small=True).pack(side="right")
-            Toggle(r, x.get("instant"), lambda v, x=x: (x.update(instant=v), self.store.save())).pack(side="right")
-            t = label(r, "Instant", F["small"], MUTED, cursor="question_arrow")
-            t.pack(side="right", padx=px(8))
-            W.Tooltip(t, "Replace as soon as the last letter is typed, without waiting for a space.")
-        Btn(b, "Add shortcut", ICONS["add"], lambda: (sc_.append({"abbr": f";s{len(sc_) + 1}", "text": "", "on": True}),
-                                                      self.store.save(), self.refresh()), "dashed", small=True).pack(
-            anchor="w", pady=(px(4), 0))
-
-        b = section("Window layouts", "Remember where your windows are and put them back later. A macro can do it too.")
-        ls = self.store.data.setdefault("window_layouts", [])
-        for x in ls:
-            r = tk.Frame(b, bg=CARD)
-            r.pack(fill="x", pady=px(3))
-            label(r, x["name"], F["semi"]).pack(side="left")
-            label(r, f"{len(x['windows'])} windows", F["small"], DIM).pack(side="left", padx=px(10))
-            Btn(r, "", ICONS["delete"], lambda x=x: (ls.remove(x), self.store.save(), self.refresh()), "ghost",
-                small=True).pack(side="right")
-            Btn(r, "Restore", None, lambda x=x: self._layout(x), small=True).pack(side="right", padx=px(6))
-        Btn(b, "Save current layout", ICONS["add"], lambda: self.prompt(
-            "Save layout", "A name, like Work or Streaming", self._save_layout, "Save"), "dashed", small=True).pack(
-            anchor="w", pady=(px(4), 0))
-
-        def clip_on(v):
-            set_("clip_history")(v)
-            self.clips.set_on(v)
-            self.refresh()
-        b = section("Clipboard history", "Keeps the last 50 texts you copied, encrypted with your Windows account. Apps "
-                    "listed below, and text marked private by password managers, are skipped.", "clip_history", clip_on)
-        lst = tk.Frame(b, bg=CARD)
-        lst.pack(fill="x")
-        self.clip_ui = {"box": lst, "sig": None}
-        self._clip_rows()
-        Btn(b, "Clear history", None, lambda: (self.clips.clear(), self._clip_rows()), "ghost", small=True).pack(
-            anchor="w", pady=(px(6), 0))
-
-        b = section("Skipped apps", "Text shortcuts and clipboard history ignore these programs. Separate with commas.")
-
-        def apps(v):
-            new = [x.strip().lower() for x in v.split(",") if x.strip()]
-            if new != self.blocked_apps():
-                s["blocked_apps"] = new
-                self.store.save()
-        entry(b, ", ".join(self.blocked_apps()), width=90, on_commit=apps, justify="left").pack(fill="x", ipady=px(6))
-
-    def _clip_rows(self):
-        ui = self.clip_ui
-        if not ui["box"].winfo_exists():
-            return
-        ui["sig"] = tuple(self.clips.items[:12])
-        for w in ui["box"].winfo_children():
-            w.destroy()
-        if not ui["sig"]:
-            label(ui["box"], "Nothing here yet." if self.clips.on else "Off.", F["body"], DIM).pack(anchor="w")
-        for t in ui["sig"]:
-            r = tk.Frame(ui["box"], bg=CARD)
-            r.pack(fill="x", pady=px(2))
-            one = " ".join(t.split())
-            label(r, one[:90] + ("…" if len(one) > 90 else ""), F["body"], TEXT, anchor="w").pack(side="left")
-            Btn(r, "", ICONS["delete"], lambda t=t: (self.clips.remove(t), self._clip_rows()), "ghost",
-                small=True).pack(side="right")
-            Btn(r, "Copy", None, lambda t=t: self._copy(t), "ghost", small=True).pack(side="right")
 
     def _copy(self, t, private=False):
         try:
@@ -683,56 +572,10 @@ class Phase2Pages:
         except OSError as ex:
             self.toast(str(ex), DANGER)
 
-    def _save_layout(self, name):
-        name = name.strip()[:40]
-        if name:
-            ls = self.store.data.setdefault("window_layouts", [])
-            own = os.getpid()
-            ls[:] = [x for x in ls if x["name"] != name] + [{"name": name, "windows": desktop.capture_layout(skip_pid=own)}]
-            self.store.save()
-            self.refresh()
-
-    def _layout(self, x):
-        def work():
-            n = desktop.apply_layout(x["windows"])
-            self.events.put(("call", lambda: self.toast(f"Placed {n} window{'s' if n != 1 else ''}", OK)))
-        threading.Thread(target=work, daemon=True).start()
-
-    def _type_shortcut(self, erase, sc, back):
-        """Replace a typed shortcut. Runs on the shortcut thread."""
-        ex = self.executor
-        if ex.suspended or ex.capturing:
-            return
-
-        def clip():
-            try:
-                return desktop.get_text() or ""
-            except OSError:
-                return ""
-        text = desktop.expand(sc.get("text", ""), clip=clip)[:4000]
-        time.sleep(0.02)          # let the app receive the last typed key first
-        hwnd = engine.user32.GetForegroundWindow()
-        gen = ex._stops
-        for _ in range(erase):
-            engine.send_key("backspace", True)
-            engine.send_key("backspace", False)
-        for n, u in enumerate(engine.text_units(text.replace("\r\n", "\n") + back.replace("\r", "\n"))):
-            if gen != ex._stops or (n % 50 == 49 and engine.user32.GetForegroundWindow() != hwnd):
-                return          # the stop key, or a different window came up
-            if u in (10, 9):
-                for d in (True, False):
-                    engine.send_key("enter" if u == 10 else "tab", d)
-            else:
-                engine.send_char(u)
-            if n % 20 == 19:
-                time.sleep(0.004)
-
     # ------------------------------------------------------------------ desktop steps
     DESKTOP_STEPS = (("Open or switch to app", {"type": "launch", "path": "", "args": ""}),
                      ("Open web link", {"type": "open_url", "url": "https://"}),
-                     ("Move window", {"type": "window", "do": "left"}),
-                     ("Window layout", {"type": "layout", "name": ""}),
-                     ("Paste changed text", {"type": "clip", "do": "plain"}))
+                     ("Move window", {"type": "window", "do": "left"}))
 
     def desktop_step_fields(self, parent, s, upd):
         ty = s["type"]
@@ -751,10 +594,8 @@ class Phase2Pages:
         elif ty == "open_url":
             text("url", 48)
         else:
-            opts = {"window": list(desktop.WINDOW_MOVES), "clip": list(desktop.CLIP_ACTIONS),
-                    "layout": [(x["name"], x["name"]) for x in self.store.data.get("window_layouts", [])]}[ty]
-            key = "name" if ty == "layout" else "do"
-            Dropdown(parent, s.get(key), opts or [("--", "No layouts saved yet")], lambda v: upd(**{key: v}), width=220,
+            opts = list(desktop.WINDOW_MOVES)
+            Dropdown(parent, s.get("do"), opts, lambda v: upd(do=v), width=220,
                      small=True, label_fn=lambda v: next((l for l, x in opts if x == v), "Pick one")).pack(side="left")
 
     # ------------------------------------------------------------------ local control

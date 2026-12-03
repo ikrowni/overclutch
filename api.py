@@ -114,12 +114,21 @@ class Server:
             threading.Thread(target=self._client, args=(c,), daemon=True).start()
 
     def _client(self, c):
+        def too_slow():
+            try:
+                c.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        limit = threading.Timer(5, too_slow)      # the whole login has to fit in this, however it is sliced up
+        limit.daemon = True
         try:
-            c.settimeout(5)             # connect and log in promptly
+            limit.start()
             handshake(c)
             authed = False
             while True:
                 op, data = read_frame(c)
+                if not authed and op != 1:
+                    return               # the token comes first
                 if op == 8:
                     send_frame(c, data[:2], 8)
                     return
@@ -139,7 +148,7 @@ class Server:
                         send_frame(c, b'{"ok": false, "error": "wrong token"}')
                         return
                     authed = True
-                    c.settimeout(None)
+                    limit.cancel()
                     reply = {"ok": True}
                 else:
                     try:
@@ -152,6 +161,7 @@ class Server:
         except (Closed, OSError, RecursionError):
             pass
         finally:
+            limit.cancel()
             with self.lock:
                 self.clients.discard(c)
             c.close()
