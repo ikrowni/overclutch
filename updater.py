@@ -84,7 +84,11 @@ def apply_and_restart(new_path, args=("--updated",)):
     except OSError:
         os.replace(old, cur)        # put things back if the swap failed
         raise
-    subprocess.Popen([cur, *args], close_fds=True,
+    # Start the new version as a fresh program. Without the reset it would inherit this process's PyInstaller
+    # environment and run out of *our* temporary unpack folder, which is deleted as we exit.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("_PYI") and k != "_MEIPASS2"}
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    subprocess.Popen([cur, *args], close_fds=True, env=env,
                      creationflags=getattr(subprocess, "DETACHED_PROCESS", 0x8) | 0x200)  # new process group
 
 
