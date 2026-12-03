@@ -20,12 +20,23 @@ Windows may warn the first time ("Windows protected your PC") because the .exe i
 - **Tap vs. hold.** One button, two macros: a quick tap runs one, holding runs the other.
 - **Precise timing editor.** Piano-roll view on a 120 Hz game-tick grid, warnings for presses too short for the game
   to see, repeat-while-held, 2-stage macros, stick-direction pickers and optional humanized timing.
+- **Timing check.** Plays a macro without pressing anything and shows how closely each input lands on time.
+- **Undo/redo** in the editor (Ctrl+Z / Ctrl+Y).
+- **Macro packs.** Install ready-made macros from the [`packs`](packs) folder of this repo, right from the app.
 - **Recorder.** Record keys and mouse with timings from anywhere, even in-game.
 - **Per-game profiles.** Macros switch on only while their game is the active window, with per-game key bindings.
-- **Tray app.** Keeps running when closed, optional start with Windows, master on/off key (F8).
+- **Tray app.** Keeps running when closed, optional start with Windows, master on/off key (F8) with a controller
+  rumble to confirm. Only one copy ever runs, so macros can't fire twice.
 - **Backups, import/export.** Automatic backups and shareable `.ocmacro` files.
 
-Everything runs locally. The only network request is the update check against this repository's releases.
+Everything runs locally. The only network requests go to this repository: the update check and, when you open
+**Packs**, the pack list.
+
+## Sharing macro packs
+
+A pack is an exported `.ocmacro` file in [`packs/`](packs) plus an entry in `packs/index.json`
+(`name`, `description`, `file`). Anything merged into `main` shows up in every copy's **Packs** window right away;
+installed macros start switched off.
 
 ## Your data
 
