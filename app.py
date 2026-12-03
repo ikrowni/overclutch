@@ -38,7 +38,7 @@ from widgets import (BG, SIDEBAR, CARD, CARD_HI, FIELD, LINE, LINE_HI, TEXT, MUT
                      TICK_MS, rrect, grad_rrect, key_color, hotkey_text, pretty_var, VAR_ORDER, bg_of)
 
 APP_NAME = "Overclutch"
-APP_VERSION = "1.6"
+APP_VERSION = "1.7"
 HERE = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))  # bundled files when frozen
 DATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA", HERE), APP_NAME)
 OLD_DATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA", HERE), "GMA Rebuild")   # before the rename
@@ -96,7 +96,7 @@ def migrate(d):
     for k, v in (("close_to_tray", True), ("sound_cues", True), ("record_hotkey", ["ctrl", "shift", "r"]),
                  ("master_toggle_key", "f8"), ("stage2_window_ms", 100), ("humanize_variance_percent", 8),
                  ("stick_deadzone", 0.35), ("tray_hint_shown", False), ("modifier_key", None),
-                 ("hold_threshold_ms", 200), ("check_updates", True)):
+                 ("hold_threshold_ms", 200), ("check_updates", True), ("rumble", True)):
         s.setdefault(k, v)
     s["listening"] = True
     return d
@@ -209,7 +209,12 @@ class App(tk.Tk):
         self.rec = None
         self.rec_pill = None
         self._rec_hk_down = False
+        self._hist, self._restoring = {}, False
+        _save = self.store.save
+        self.store.save = lambda: (_save(), self._track_edit())
         self._build()
+        for seq in ("<Control-z>", "<Control-Z>", "<Control-y>", "<Control-Y>"):
+            self.bind_all(seq, self._undo_key, add="+")
         self.bind_all("<MouseWheel>", lambda e: self.scroll and self.scroll.wheel(e))
         self.bind_all("<KeyPress>", self._keypress, add="+")
         self.bind_all("<ButtonPress>", self._mousepress, add="+")
@@ -236,8 +241,8 @@ class App(tk.Tk):
                 return None
             bolt = [(17, 5), (9, 17), (15, 17), (13, 27), (23, 13), (17, 13), (19, 5)]
             if self._in_poly(x + .5, y + .5, bolt):
-                return "#ffffff"
-            return W.grad_at((x + y) / 62)
+                return "#151515"
+            return W.ACCENT
         img = tk.PhotoImage(width=32, height=32)
         for y in range(32):
             img.put("{" + " ".join(col(x, y) or "#0b0b10" for x in range(32)) + "}", to=(0, y))
@@ -283,15 +288,12 @@ class App(tk.Tk):
         s = tk.Frame(self.side, bg=SIDEBAR)
         s.pack(fill="both", expand=True, padx=px(16), pady=(px(22), px(16)))
         brand = tk.Frame(s, bg=SIDEBAR)
-        brand.pack(fill="x", padx=px(6), pady=(0, px(24)))
-        mark = tk.Canvas(brand, width=px(42), height=px(42), bg=SIDEBAR, highlightthickness=0)
-        grad_rrect(mark, 0, 0, px(42), px(42), px(13))
-        mark.create_text(px(21), px(22), text=ICONS["bolt"], fill="#fff", font=("Segoe Fluent Icons", 15))
-        mark.pack(side="left")
-        bt = tk.Frame(brand, bg=SIDEBAR)
-        bt.pack(side="left", padx=px(12))
-        label(bt, "MACRO STUDIO", F["caps"], MUTED).pack(anchor="w")
-        label(bt, APP_NAME, ("Segoe UI Variable Display Semib", 15)).pack(anchor="w")
+        brand.pack(fill="x", padx=px(8), pady=(px(2), px(22)))
+        mark = tk.Canvas(brand, width=px(10), height=px(10), bg=SIDEBAR, highlightthickness=0)
+        mark.create_rectangle(0, 0, px(10), px(10), fill=W.ACCENT, outline="")
+        mark.pack(side="left", pady=(px(2), 0))
+        label(brand, APP_NAME, ("Segoe UI Variable Display Semib", 14)).pack(side="left", padx=px(10))
+        label(brand, APP_VERSION, F["small"], DIM).pack(side="left", pady=(px(4), 0))
 
         self.nav = {}
         for key, text, icon in (("macros", "Macros", "macros"), ("profiles", "Games & Apps", "game"),
@@ -367,11 +369,11 @@ class App(tk.Tk):
 
     def header(self, parent, title, sub):
         head = tk.Frame(parent, bg=BG)
-        head.pack(fill="x", pady=(0, px(22)))
+        head.pack(fill="x", pady=(0, px(18)))
         left = tk.Frame(head, bg=BG)
         left.pack(side="left")
         label(left, title, F["title"]).pack(anchor="w")
-        self.sub_label = label(left, sub, F["body"], MUTED)
+        self.sub_label = label(left, sub, F["small"], DIM)
         self.sub_label.pack(anchor="w", pady=(px(2), 0))
         return head
 
@@ -383,8 +385,8 @@ class App(tk.Tk):
         return p["name"] if p else "Global"
 
     def tip(self, parent, text, color=WARN, action=None, action_text=None, bg=BG):
-        bgc = {WARN: "#231d0c", DANGER: "#2a1219", OK: "#0e231b", VIOLET: "#1a1630"}.get(color, "#1a1a22")
-        line = {WARN: "#4d3d14", DANGER: "#5a2232", OK: "#1d4a37", VIOLET: VIOLET_LINE}.get(color, LINE)
+        bgc = CARD
+        line = {WARN: "#5a4c1f", DANGER: "#5c2a2a", OK: "#24503a", VIOLET: VIOLET_LINE}.get(color, LINE)
         box = tk.Frame(parent, bg=bgc, highlightthickness=1, highlightbackground=line)
         inner = tk.Frame(box, bg=bgc)
         inner.pack(fill="x", padx=px(14), pady=px(10))
@@ -403,6 +405,7 @@ class App(tk.Tk):
         Btn(head, "Record", "", lambda: self.start_recording(), "secondary").pack(side="right", anchor="s",
                                                                                      padx=(px(8), 0))
         Btn(head, "Import", "", self.import_macros, "secondary").pack(side="right", anchor="s", padx=(px(8), 0))
+        Btn(head, "Packs", None, self.browse_packs, "ghost").pack(side="right", anchor="s", padx=(px(8), 0))
         sb = tk.Frame(head, bg=FIELD, highlightthickness=1, highlightbackground=LINE, highlightcolor=VIOLET)
         sb.pack(side="right", anchor="s", padx=px(10), ipady=px(6))
         label(sb, ICONS["search"], F["iconsm"], DIM).pack(side="left", padx=(px(12), px(6)))
@@ -493,7 +496,7 @@ class App(tk.Tk):
         if not groups:
             e = tk.Frame(self.grid_area, bg=BG)
             e.pack(pady=px(70))
-            label(e, ICONS["macros"], ("Segoe Fluent Icons", 28), "#3a3a4e").pack()
+            label(e, ICONS["macros"], ("Segoe Fluent Icons", 28), "#43464d").pack()
             label(e, "No macros here yet", F["h2"]).pack(pady=(px(10), px(2)))
             label(e, "Create one, record one, or import a .ocmacro file.", F["body"], DIM).pack()
             return
@@ -509,8 +512,8 @@ class App(tk.Tk):
                 continue
             sec = tk.Frame(self.grid_area, bg=BG)
             sec.pack(fill="x", pady=(px(18), px(10)))
-            label(sec, cat.upper(), F["caps"], DIM).pack(side="left")
-            label(sec, f"  {len(groups[cat])}", F["caps"], "#45455a").pack(side="left")
+            label(sec, cat, F["caps"], MUTED).pack(side="left")
+            label(sec, f"  {len(groups[cat])}", F["caps"], "#4d5058").pack(side="left")
             tk.Frame(sec, bg=LINE, height=1).pack(side="left", fill="x", expand=True, padx=(px(12), 0))
             g = tk.Frame(self.grid_area, bg=BG)
             g.pack(fill="x")
@@ -648,17 +651,27 @@ class App(tk.Tk):
         if not m:
             return self.go("macros")
         self.editing = m
+        snap = json.dumps(m, sort_keys=True)
+        h = self._hist.get(m["id"])
+        if not h or h["cur"] != snap:          # changed elsewhere since: start a fresh history
+            self._hist[m["id"]] = {"undo": [], "redo": [], "cur": snap}
         self.conflicts = engine.hotkey_conflicts(self.store.data)
         sc, body = self.new_scroll()
         sc.restore(scroll_to)
         bar = tk.Frame(body, bg=BG)
         bar.pack(fill="x", pady=(0, px(14)))
         Btn(bar, "Macros", ICONS["back"], lambda: self.go("macros"), "ghost", small=True).pack(side="left")
+        hist = self._hist[m["id"]]
+        Btn(bar, "", "\uE7A7", lambda: self.undo(), "ghost", small=True).pack(side="left", padx=(px(10), 0))
+        Btn(bar, "", "\uE7A6", lambda: self.undo(redo=True), "ghost", small=True).pack(side="left")
+        if hist["undo"] or hist["redo"]:
+            label(bar, "Ctrl+Z / Ctrl+Y", F["small"], DIM).pack(side="left", padx=px(6))
         Btn(bar, "", ICONS["delete"], lambda: self.delete_macro(m), "danger").pack(side="right")
         Btn(bar, "", ICONS["copy"], lambda: self.duplicate(m)).pack(side="right", padx=(px(8), 0))
         Btn(bar, "Export", "", lambda: self.export_macro(m)).pack(side="right", padx=(px(8), 0))
         if m["type"] != "conditional":
             Btn(bar, "Record steps", "", lambda: self.start_recording(m)).pack(side="right", padx=(px(8), 0))
+        Btn(bar, "Check timing", None, lambda: self.check_timing(m)).pack(side="right", padx=(px(8), 0))
         self.test_btn = Btn(bar, "Test in 3s", ICONS["play"], lambda: self.test(m), "primary", width=px(130))
         self.test_btn.pack(side="right", padx=(px(8), 0))
 
@@ -683,18 +696,19 @@ class App(tk.Tk):
         if m["type"] != "conditional":
             label(meta, f"{n} steps  ·  {fmt_ms(total)} total", F["body"], DIM).pack(side="left")
 
-        props = tk.Frame(body, bg=BG)
-        props.pack(fill="x", pady=(0, px(14)))
-        for c in range(6):
-            props.grid_columnconfigure(c, weight=1, uniform="p")
-        spans = {0: (0, 1), 1: (1, 1), 2: (2, 2), 3: (4, 1), 4: (5, 1)}
+        panel = tk.Frame(body, bg=CARD, highlightthickness=1, highlightbackground=LINE)
+        panel.pack(fill="x", pady=(0, px(14)))
+        weights = {0: 2, 1: 2, 2: 4, 3: 2, 4: 2}
+        for col, wt in weights.items():
+            panel.grid_columnconfigure(col * 2, weight=wt, uniform="p")
+            if col:
+                tk.Frame(panel, bg=LINE, width=1).grid(row=0, column=col * 2 - 1, sticky="ns")
 
         def prop(col, title):
-            b = Box(props, fill=CARD, radius=14, pad=14)
-            c0, span = spans[col]
-            b.grid(row=0, column=c0, columnspan=span, sticky="nsew", padx=(0 if col == 0 else px(12), 0))
-            label(b.inner, title.upper(), F["caps"], DIM).pack(anchor="w", pady=(0, px(8)))
-            row = tk.Frame(b.inner, bg=CARD)
+            cell = tk.Frame(panel, bg=CARD)
+            cell.grid(row=0, column=col * 2, sticky="nsew", padx=px(14), pady=px(12))
+            label(cell, title, F["caps"], MUTED).pack(anchor="w", pady=(0, px(8)))
+            row = tk.Frame(cell, bg=CARD)
             row.pack(fill="x")
             return row
 
@@ -766,6 +780,44 @@ class App(tk.Tk):
             self.stage_boxes[sk] = holder
             self.build_stage(m, sk)
 
+    def _track_edit(self):
+        m = self.editing
+        if self._restoring or self.view != "editor" or not m:
+            return
+        h = self._hist.get(m["id"])
+        snap = json.dumps(m, sort_keys=True)
+        if h and snap != h["cur"]:
+            h["undo"].append(h["cur"])
+            del h["undo"][:-100]
+            h["cur"] = snap
+            h["redo"].clear()
+
+    def undo(self, redo=False):
+        m = self.editing
+        h = self._hist.get(m["id"]) if (m and self.view == "editor") else None
+        if not h:
+            return
+        src, dst = (h["redo"], h["undo"]) if redo else (h["undo"], h["redo"])
+        if not src:
+            return self.toast("Nothing to redo" if redo else "Nothing to undo", MUTED)
+        dst.append(h["cur"])
+        h["cur"] = src.pop()
+        m.clear()
+        m.update(json.loads(h["cur"]))
+        self._restoring = True
+        try:
+            self.store.save()
+        finally:
+            self._restoring = False
+        self.refresh()
+        self.toast("Redone" if redo else "Undone", OK)
+
+    def _undo_key(self, e):
+        if self.view != "editor" or isinstance(self.focus_get(), tk.Entry) or self.capture or self.key_capture:
+            return
+        self.undo(redo=e.keysym.lower() == "y" or bool(e.state & 0x1))
+        return "break"
+
     def _set(self, m, k, v, reload=False):
         m[k] = v
         self.store.save()
@@ -820,9 +872,9 @@ class App(tk.Tk):
         for side in ("left", "right"):
             c = tk.Frame(row, bg=CARD)
             c.pack(side="left", padx=(0, px(24)))
-            label(c, f"STICK {side.upper()}", F["caps"], DIM).pack(anchor="w", pady=(0, px(6)))
+            label(c, f"Stick {side}", F["caps"], MUTED).pack(anchor="w", pady=(0, px(6)))
             Dropdown(c, m.get(side), ids, lambda v, s=side: self._set(m, s, v), width=260).pack(anchor="w")
-        label(i, "LIVE STICK", F["caps"], DIM).pack(anchor="w", pady=(px(20), px(6)))
+        label(i, "Live stick", F["caps"], MUTED).pack(anchor="w", pady=(px(20), px(6)))
         self.stick_meter = tk.Canvas(i, height=px(44), bg=CARD, highlightthickness=0)
         self.stick_meter.pack(fill="x")
         self._stick_val = None
@@ -838,9 +890,9 @@ class App(tk.Tk):
         c.delete("all")
         dz = self.store.data["settings"].get("stick_deadzone", 0.35)
         cy = h - px(12)
-        rrect(c, 0, cy - px(5), w, cy + px(5), px(5), fill="#1f1f2a", outline="")
+        rrect(c, 0, cy - px(5), w, cy + px(5), px(5), fill="#202227", outline="")
         mid = w / 2
-        c.create_rectangle(mid - dz * mid, cy - px(5), mid + dz * mid, cy + px(5), fill="#241d40", outline="")
+        c.create_rectangle(mid - dz * mid, cy - px(5), mid + dz * mid, cy + px(5), fill="#26282d", outline="")
         xx = mid + x * (mid - px(10))
         side = "LEFT" if x < -dz else "RIGHT"
         col = W.grad_at(0.2) if abs(x) > dz else "#ffffff"
@@ -851,14 +903,14 @@ class App(tk.Tk):
         p = self.store.profile(m.get("profile"))
         return (p or {}).get("mappings", {})
 
-    STEP_STYLE = {"press": ("#241d40", "#c4b5fd", "", "Press"),
-                  "release": ("#16233d", "#93c5fd", "", "Release"),
-                  "tap": ("#2a1b3d", "#e9d5ff", "", "Tap"),
-                  "delay": ("#1f1f2a", MUTED, "", "Wait"),
+    STEP_STYLE = {"press": ("#26282d", "#d7d9dd", "", "Press"),
+                  "release": ("#1f2124", "#a9adb5", "", "Release"),
+                  "tap": ("#2a1d14", "#ffb07a", "", "Tap"),
+                  "delay": ("#202227", MUTED, "", "Wait"),
                   "delay_var": ("#33290f", "#fcd34d", "", "Wait"),
-                  "text": ("#12302c", "#5eead4", "", "Type"),
-                  "mouse_move": ("#16233d", "#93c5fd", "", "Move"),
-                  "scroll": ("#1f1f2a", MUTED, "", "Scroll")}
+                  "text": ("#1b2420", "#8fd1b4", "", "Type"),
+                  "mouse_move": ("#1f2124", "#a9adb5", "", "Move"),
+                  "scroll": ("#202227", MUTED, "", "Scroll")}
 
     def build_stage(self, m, sk):
         holder = self.stage_boxes[sk]
@@ -942,14 +994,14 @@ class App(tk.Tk):
                 side="left", padx=(0, px(6)))
 
     def _step_row(self, parent, m, sk, idx, s, at, selected, actions, var_opts, dv, mp):
-        bgc = "#1c1a2c" if selected else CARD
+        bgc = "#2a1d14" if selected else CARD
         row = tk.Frame(parent, bg=bgc, highlightthickness=1, highlightbackground=VIOLET_LINE if selected else bgc)
         row.pack(fill="x", pady=1)
         inner = tk.Frame(row, bg=bgc)
         inner.pack(fill="x", padx=px(8), pady=px(5))
         label(inner, f"{idx + 1:>2}", F["mono"], DIM, width=3, anchor="e").pack(side="left")
         ty = s["type"]
-        cbg, cfg, glyph, kind = self.STEP_STYLE.get(ty, ("#1f1f2a", MUTED, "?", ty))
+        cbg, cfg, glyph, kind = self.STEP_STYLE.get(ty, ("#202227", MUTED, "?", ty))
         ic = tk.Canvas(inner, width=px(30), height=px(30), bg=bgc, highlightthickness=0)
         rrect(ic, 0, 0, px(30), px(30), px(9), fill=cbg, outline="")
         ic.create_text(px(15), px(16), text=glyph, fill=cfg, font=F["iconsm"])
@@ -1086,6 +1138,99 @@ class App(tk.Tk):
         self.log(f"Test: {m['name']} (switch to the game window)")
 
     # ------------------------------------------------------------------ export / import
+    def check_timing(self, m):
+        top, i = self._modal(460)
+        label(i, "Timing check", F["h2"]).pack(anchor="w")
+        msg = label(i, f"Playing “{m['name']}” a few times without pressing anything and measuring where each "
+                    "input lands…", F["body"], MUTED, wraplength=px(410), justify="left")
+        msg.pack(anchor="w", pady=(px(8), px(14)))
+        out = tk.Frame(i, bg=bg_of(i))
+        out.pack(fill="x")
+        r = tk.Frame(i, bg=bg_of(i))
+        r.pack(fill="x", pady=(px(16), 0))
+        Btn(r, "Close", None, top.destroy, "ghost").pack(side="right")
+
+        def done(res):
+            if not top.winfo_exists():
+                return
+            if not res:
+                return msg.configure(text="This macro has no timed inputs to check.")
+            good = res["worst"] < 2.0
+            msg.configure(text=(f"Checked {res['inputs']} inputs over {res['runs']} runs. " +
+                                ("Every input landed well inside one game tick (8.3 ms) — timing on this PC is solid."
+                                 if good else "Some inputs landed late. Close heavy background apps (browsers, "
+                                 "recorders) and check again.")))
+            for k, v in (("Average error", f"{res['avg']:.3f} ms"), ("99% of inputs within", f"{res['p99']:.3f} ms"),
+                         ("Worst", f"{res['worst']:.3f} ms"), ("Within 1 ms", f"{res['within_1ms'] * 100:.1f}%")):
+                row = tk.Frame(out, bg=bg_of(out))
+                row.pack(fill="x", pady=px(2))
+                label(row, k, F["body"], MUTED).pack(side="left")
+                label(row, v, F["mono"], TEXT if good or k != "Worst" else WARN).pack(side="right")
+            label(out, "Measures this PC's scheduling. Windows' own input delivery adds well under 0.1 ms on top.",
+                  F["small"], DIM, wraplength=px(410), justify="left").pack(anchor="w", pady=(px(10), 0))
+
+        def work():
+            res = engine.timing_check(self.store.data, m)
+            self.events.put(("call", lambda: done(res)))
+        threading.Thread(target=work, daemon=True).start()
+
+    # ------------------------------------------------------------------ macro packs (shared from the repo)
+    def browse_packs(self):
+        top, i = self._modal(540)
+        label(i, "Macro packs", F["h2"]).pack(anchor="w")
+        label(i, "Ready-made macros shared on the Overclutch GitHub page. Installed macros start switched off.",
+              F["body"], MUTED, wraplength=px(480), justify="left").pack(anchor="w", pady=(px(6), px(14)))
+        lst = tk.Frame(i, bg=bg_of(i))
+        lst.pack(fill="x")
+        status = label(lst, "Loading…", F["body"], DIM)
+        status.pack(anchor="w")
+        r = tk.Frame(i, bg=bg_of(i))
+        r.pack(fill="x", pady=(px(16), 0))
+        Btn(r, "Close", None, top.destroy, "ghost").pack(side="right")
+
+        def show(index, err):
+            if not top.winfo_exists():
+                return
+            status.destroy()
+            if err:
+                return label(lst, "Couldn't load packs — are you online?", F["body"], WARN).pack(anchor="w")
+            for pk in index.get("packs", []):
+                row = tk.Frame(lst, bg=CARD, highlightthickness=1, highlightbackground=LINE)
+                row.pack(fill="x", pady=(0, px(8)))
+                t = tk.Frame(row, bg=CARD)
+                t.pack(side="left", fill="x", expand=True, padx=px(12), pady=px(10))
+                label(t, pk.get("name", "Pack"), F["semi"]).pack(anchor="w")
+                label(t, pk.get("description", ""), F["small"], MUTED, wraplength=px(330), justify="left").pack(
+                    anchor="w")
+                Btn(row, "Install", None, lambda pk=pk: self._install_pack(pk), small=True).pack(side="right",
+                                                                                                 padx=px(12))
+
+        def work():
+            try:
+                index = json.loads(updater.fetch_pack("index.json"))
+                self.events.put(("call", lambda: show(index, None)))
+            except Exception as ex:
+                self.events.put(("call", lambda ex=ex: show(None, ex)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _install_pack(self, pk):
+        def work():
+            try:
+                doc = json.loads(updater.fetch_pack(pk["file"]))
+                self.events.put(("call", lambda: done(doc, None)))
+            except Exception as ex:
+                self.events.put(("call", lambda ex=ex: done(None, ex)))
+
+        def done(doc, err):
+            if err or not doc or doc.get("format") not in ("overclutch-macro", "gma-rebuild-macro"):
+                return self.toast(f"Couldn't install {pk.get('name', 'pack')}", DANGER)
+            self.store.backup("before-pack")
+            n = self._import_doc(doc)
+            self.store.save()
+            self.go("macros")
+            self.toast(f"Installed {pk.get('name', 'pack')}: {n} macros (off until you enable them)", OK)
+        threading.Thread(target=work, daemon=True).start()
+
     def export_macro(self, m):
         name = "".join(c for c in m["name"] if c.isalnum() or c in " -_()").strip() or "macro"
         path = filedialog.asksaveasfilename(parent=self, title="Export macro", defaultextension=".ocmacro",
@@ -1125,29 +1270,35 @@ class App(tk.Tk):
             except Exception as ex:
                 self.toast(f"Couldn't import {os.path.basename(path)}: {ex}", DANGER)
                 continue
-            pinfo = doc.get("profile") or {}
-            p = next((x for x in d["profiles"] if x["name"].lower() == pinfo.get("name", "").lower()), None)
-            if not p:
-                p = {"id": f"p_{uuid.uuid4().hex[:6]}", "name": pinfo.get("name", "Imported"),
-                     "exes": pinfo.get("exes", []), "enabled": True, "mappings": {}}
-                d["profiles"].append(p)
-            for k, v in (doc.get("mappings") or {}).items():
-                p.setdefault("mappings", {}).setdefault(k, v)
-            for k, v in (doc.get("delay_vars") or {}).items():
-                d["delay_vars"].setdefault(k, v)
-            idmap = {x["id"]: f"custom_{uuid.uuid4().hex[:8]}" for x in doc.get("macros", [])}
-            for x in doc.get("macros", []):
-                x = copy.deepcopy(x)
-                x["id"] = idmap[x["id"]]
-                for side in ("left", "right"):
-                    if x.get(side) in idmap:
-                        x[side] = idmap[x[side]]
-                x["profile"], x["enabled"] = p["id"], False
-                d["macros"].append(x)
-                count += 1
+            count += self._import_doc(doc)
         self.store.save()
         self.go("macros")
         self.toast(f"Imported {count} macro{'s' if count != 1 else ''} (off until you enable them)", OK)
+
+    def _import_doc(self, doc):
+        """Add the macros from an .ocmacro document (file or pack). Returns how many."""
+        d, count = self.store.data, 0
+        pinfo = doc.get("profile") or {}
+        p = next((x for x in d["profiles"] if x["name"].lower() == pinfo.get("name", "").lower()), None)
+        if not p:
+            p = {"id": f"p_{uuid.uuid4().hex[:6]}", "name": pinfo.get("name", "Imported"),
+                 "exes": pinfo.get("exes", []), "enabled": True, "mappings": {}}
+            d["profiles"].append(p)
+        for k, v in (doc.get("mappings") or {}).items():
+            p.setdefault("mappings", {}).setdefault(k, v)
+        for k, v in (doc.get("delay_vars") or {}).items():
+            d["delay_vars"].setdefault(k, v)
+        idmap = {x["id"]: f"custom_{uuid.uuid4().hex[:8]}" for x in doc.get("macros", [])}
+        for x in doc.get("macros", []):
+            x = copy.deepcopy(x)
+            x["id"] = idmap[x["id"]]
+            for side in ("left", "right"):
+                if x.get(side) in idmap:
+                    x[side] = idmap[x[side]]
+            x["profile"], x["enabled"] = p["id"], False
+            d["macros"].append(x)
+            count += 1
+        return count
 
     # ------------------------------------------------------------------ recorder
     def start_recording(self, into=None):
@@ -1233,7 +1384,7 @@ class App(tk.Tk):
             top.pack(fill="x")
             ic = tk.Canvas(top, width=px(40), height=px(40), bg=CARD, highlightthickness=0)
             if p["id"] == "global":
-                rrect(ic, 0, 0, px(40), px(40), px(12), fill="#1f1f2a", outline="")
+                rrect(ic, 0, 0, px(40), px(40), px(12), fill="#202227", outline="")
                 ic.create_text(px(20), px(21), text="", fill=MUTED, font=F["icon"])
             else:
                 grad_rrect(ic, 0, 0, px(40), px(40), px(12))
@@ -1267,11 +1418,11 @@ class App(tk.Tk):
                 continue
             apps = tk.Frame(i, bg=CARD)
             apps.pack(fill="x", pady=(px(16), 0))
-            label(apps, "RUNS WHILE ONE OF THESE IS IN FRONT", F["caps"], DIM).pack(anchor="w", pady=(0, px(8)))
+            label(apps, "Runs while one of these is in front", F["caps"], MUTED).pack(anchor="w", pady=(0, px(8)))
             row = tk.Frame(apps, bg=CARD)
             row.pack(fill="x")
             for exe in p.get("exes", []):
-                chip = tk.Frame(row, bg="#1e1e29", highlightthickness=1, highlightbackground=LINE_HI)
+                chip = tk.Frame(row, bg="#1d1f23", highlightthickness=1, highlightbackground=LINE_HI)
                 chip.pack(side="left", padx=(0, px(8)))
                 label(chip, exe, F["smallsemi"], TEXT).pack(side="left", padx=(px(10), px(2)), pady=px(5))
                 x = label(chip, ICONS["close"], F["iconsm"], DIM, cursor="hand2")
@@ -1323,7 +1474,7 @@ class App(tk.Tk):
 
     def _pick_app(self, p):
         apps = [(e, t) for e, t in engine.open_apps() if e.lower() not in ("python.exe", "pythonw.exe")]
-        m = tk.Menu(self, tearoff=0, bg="#1a1a24", fg=TEXT, activebackground=VIOLET, activeforeground="#fff", bd=0,
+        m = tk.Menu(self, tearoff=0, bg="#1d1f23", fg=TEXT, activebackground=VIOLET, activeforeground="#fff", bd=0,
                     font=F["body"])
         if not apps:
             m.add_command(label="No other app windows open", state="disabled")
@@ -1425,7 +1576,7 @@ class App(tk.Tk):
         for g in ("Wall Dash (Tight)", "Horse Dash", "Flicks", "Shared"):
             if g not in groups:
                 continue
-            label(body, g.upper(), F["caps"], DIM).pack(anchor="w", pady=(px(10), px(8)))
+            label(body, g, F["caps"], MUTED).pack(anchor="w", pady=(px(10), px(8)))
             b = Box(body, fill=CARD, radius=16, pad=8)
             b.pack(fill="x", pady=(0, px(10)))
             for n, k in enumerate(sorted(groups[g], key=lambda k: (VAR_ORDER.index(k) if k in VAR_ORDER else 99, k))):
@@ -1497,16 +1648,16 @@ class App(tk.Tk):
         body.pack(fill="both", expand=True, padx=px(38), pady=(px(30), px(30)))
         head = self.header(body, "Activity", "Live log of macro runs, tests, recordings and game switches.")
         Btn(head, "Clear", None, self._clear_log, small=True).pack(side="right", anchor="s")
-        b = Box(body, fill="#0d0d13", radius=16, pad=16)
+        b = Box(body, fill="#0f1012", radius=16, pad=16)
         b.pack(fill="both", expand=True)
-        self.log_box = tk.Text(b.inner, bg="#0d0d13", fg=TEXT, relief="flat", font=F["mono"], bd=0, height=30,
+        self.log_box = tk.Text(b.inner, bg="#0f1012", fg=TEXT, relief="flat", font=F["mono"], bd=0, height=30,
                                wrap="word", highlightthickness=0, selectbackground=VIOLET, spacing1=px(3),
                                spacing3=px(3), cursor="arrow")
         self.log_box.pack(fill="both", expand=True)
         self.log_box.tag_configure("t", foreground=DIM)
-        self.log_box.tag_configure("run", foreground="#c4b5fd")
+        self.log_box.tag_configure("run", foreground="#d7d9dd")
         self.log_box.tag_configure("warn", foreground=WARN)
-        self.log_box.tag_configure("prof", foreground="#5eead4")
+        self.log_box.tag_configure("prof", foreground="#8fd1b4")
         for ln in self.log_lines:
             self._log_insert(ln)
         self.log_box.configure(state="disabled")
@@ -1538,7 +1689,7 @@ class App(tk.Tk):
         s = self.store.data["settings"]
 
         def section(title):
-            label(body, title.upper(), F["caps"], DIM).pack(anchor="w", pady=(px(14), px(8)))
+            label(body, title, F["caps"], MUTED).pack(anchor="w", pady=(px(14), px(8)))
             b = Box(body, fill=CARD, radius=16, pad=8)
             b.pack(fill="x")
             return b
@@ -1574,6 +1725,9 @@ class App(tk.Tk):
         HotkeyChip(r, s.get("record_hotkey") or []).pack(side="right")
         r = row(b, "Sound cues", "A short rising chime when macros resume and a falling one when they pause.")
         Toggle(r, s.get("sound_cues", True), lambda v: self._setting("sound_cues", v)).pack(side="right")
+        r = row(b, "Controller rumble", "One buzz when macros resume, two when they pause, so you know the master "
+                "key worked without looking. Xbox-style controllers.")
+        Toggle(r, s.get("rumble", True), lambda v: self._setting("rumble", v)).pack(side="right")
 
         b = section("Window")
         r = row(b, "Keep running in the tray when closed", "Closing the window hides it to the system tray so "
@@ -1679,15 +1833,15 @@ class App(tk.Tk):
 
     # ------------------------------------------------------------------ modals
     def _modal(self, w=460):
-        top = tk.Toplevel(self, bg="#14141c")
+        top = tk.Toplevel(self, bg="#17181b")
         top.overrideredirect(True)
         top.attributes("-topmost", True)
         # No top.transient(self): on Windows a borderless (overrideredirect) window that is also transient gets
         # placed *behind* the main window, so the modal was invisible while its grab blocked every click.
         top.minsize(px(w), 1)
-        f = tk.Frame(top, bg="#14141c", highlightthickness=1, highlightbackground=LINE_HI)
+        f = tk.Frame(top, bg="#17181b", highlightthickness=1, highlightbackground=LINE_HI)
         f.pack(fill="both", expand=True)
-        inner = tk.Frame(f, bg="#14141c")
+        inner = tk.Frame(f, bg="#17181b")
         inner.pack(fill="both", expand=True, padx=px(26), pady=px(24))
 
         def place():
@@ -1710,7 +1864,7 @@ class App(tk.Tk):
         top, i = self._modal()
         label(i, title, F["h2"]).pack(anchor="w")
         label(i, text, F["body"], MUTED, wraplength=px(400), justify="left").pack(anchor="w", pady=(px(6), px(20)))
-        r = tk.Frame(i, bg="#14141c")
+        r = tk.Frame(i, bg="#17181b")
         r.pack(fill="x")
         Btn(r, ok_text, None, lambda: (top.destroy(), on_ok()), "primary").pack(side="right")
         Btn(r, "Cancel", None, top.destroy, "ghost").pack(side="right", padx=px(8))
@@ -1722,7 +1876,7 @@ class App(tk.Tk):
         e = entry(i, "", width=30, justify="left")
         e.pack(fill="x", ipady=px(7))
         e.focus_set()
-        r = tk.Frame(i, bg="#14141c")
+        r = tk.Frame(i, bg="#17181b")
         r.pack(fill="x", pady=(px(18), 0))
         ok = lambda: (top.destroy(), on_ok(e.get()))
         e.bind("<Return>", lambda ev: ok())
@@ -1753,12 +1907,12 @@ class App(tk.Tk):
             pad = ControllerView(i, width=px(340))
             pad.pack()
             self.live_pads.append(pad)
-        res = tk.Frame(i, bg="#14141c", height=px(40))
+        res = tk.Frame(i, bg="#17181b", height=px(40))
         res.pack(pady=(px(14), 0))
         chip_holder = [None]
         got = []
         state = {"last": 0}
-        r = tk.Frame(i, bg="#14141c")
+        r = tk.Frame(i, bg="#17181b")
         r.pack(fill="x", pady=(px(18), 0))
 
         def close():
@@ -1808,13 +1962,13 @@ class App(tk.Tk):
     def toast(self, msg, color=OK):
         if self.state() == "withdrawn":
             return
-        t = tk.Toplevel(self, bg="#1c1c26")
+        t = tk.Toplevel(self, bg="#1d1f23")
         t.overrideredirect(True)
         t.attributes("-topmost", True)
         t.attributes("-alpha", 0.0)
-        f = tk.Frame(t, bg="#1c1c26", highlightthickness=1, highlightbackground=LINE_HI)
+        f = tk.Frame(t, bg="#1d1f23", highlightthickness=1, highlightbackground=LINE_HI)
         f.pack()
-        d = tk.Canvas(f, width=px(10), height=px(10), bg="#1c1c26", highlightthickness=0)
+        d = tk.Canvas(f, width=px(10), height=px(10), bg="#1d1f23", highlightthickness=0)
         d.create_oval(0, 0, px(10), px(10), fill=color, outline="")
         d.pack(side="left", padx=(px(14), px(8)), pady=px(12))
         label(f, msg, F["semi"]).pack(side="left", padx=(0, px(16)))
@@ -1857,6 +2011,8 @@ class App(tk.Tk):
             self._quit()
 
     def _chime(self, on):
+        if self.store.data["settings"].get("rumble", True):
+            self.inputs.rumble([(0.55, 90, 0)] if on else [(0.35, 60, 70), (0.35, 60, 0)])
         if not self.store.data["settings"].get("sound_cues", True):
             return
         notes = (660, 990) if on else (990, 560)
@@ -1891,6 +2047,8 @@ class App(tk.Tk):
                     self.log(val)
                 elif kind == "toggled":
                     self._chime(val)
+                elif kind == "call":
+                    val()
                 elif kind == "update":
                     self._got_update(*val)
                 elif kind == "update_progress":
@@ -1934,7 +2092,7 @@ class App(tk.Tk):
             self.pad_text.configure(text=f"{self.inputs.controller_label()} connected" if pad is not None
                                     else "No controller found")
             self.prof_text.configure(text=("Live: " + ", ".join(game_names)) if game_names else "Live: Global only",
-                                     fg="#5eead4" if game_names else MUTED)
+                                     fg="#8fd1b4" if game_names else MUTED)
             self.master_tg.set(on)
             key = self.store.data["settings"].get("master_toggle_key", "f8").upper()
             self.master_title.configure(text="Macros active" if on else "Macros paused", fg=TEXT if on else MUTED)
@@ -2002,7 +2160,7 @@ class App(tk.Tk):
         info = self.update_info
         if not info:
             return
-        b = Box(self.update_slot, fill="#1a1630", radius=16, pad=14, outline=VIOLET_LINE)
+        b = Box(self.update_slot, fill=CARD, radius=6, pad=14, outline=W.ACCENT_LINE)
         b.pack(fill="x", pady=(0, px(10)))
         label(b.inner, f"Update available · {info['version']}", F["semi"]).pack(anchor="w")
         label(b.inner, f"You have {APP_VERSION}", F["small"], MUTED).pack(anchor="w", pady=(0, px(8)))
@@ -2025,7 +2183,7 @@ class App(tk.Tk):
             anchor="w", pady=(px(4), px(16)))
         self._upd_label = label(i, "", F["small"], VIOLET)
         self._upd_label.pack(anchor="w")
-        r = tk.Frame(i, bg="#14141c")
+        r = tk.Frame(i, bg="#17181b")
         r.pack(fill="x", pady=(px(14), 0))
 
         def go():
@@ -2103,7 +2261,7 @@ class App(tk.Tk):
 
 class NavItem(tk.Canvas):
     def __init__(self, parent, text, icon, command):
-        super().__init__(parent, height=px(42), bg=SIDEBAR, highlightthickness=0, cursor="hand2")
+        super().__init__(parent, height=px(36), bg=SIDEBAR, highlightthickness=0, cursor="hand2")
         self.text, self.icon, self.command = text, icon, command
         self.active = self.hover = False
         self.bind("<Configure>", lambda e: self.draw())
@@ -2123,12 +2281,12 @@ class NavItem(tk.Canvas):
         self.delete("all")
         w, h = self.winfo_width(), self.winfo_height()
         if self.active:
-            rrect(self, 0, 0, w, h, px(11), fill=VIOLET_SOFT, outline=VIOLET_LINE)
-            grad_rrect(self, px(1), px(12), px(4), h - px(12), px(2))
+            rrect(self, 0, 0, w, h, px(5), fill=CARD_HI, outline="")
+            self.create_rectangle(0, px(10), px(3), h - px(10), fill=W.ACCENT, outline="")
         elif self.hover:
-            rrect(self, 0, 0, w, h, px(11), fill="#16161f", outline="")
+            rrect(self, 0, 0, w, h, px(5), fill="#18191c", outline="")
         fg = TEXT if (self.active or self.hover) else MUTED
-        self.create_text(px(20), h / 2 + 1, text=self.icon, fill="#c4b5fd" if self.active else fg, font=F["icon"])
+        self.create_text(px(20), h / 2 + 1, text=self.icon, fill=W.ACCENT if self.active else fg, font=F["icon"])
         self.create_text(px(44), h / 2, text=self.text, fill=fg, font=F["semi"], anchor="w")
 
 
@@ -2179,7 +2337,7 @@ class KeyButton(tk.Canvas):
             self.create_text(w / 2, h / 2, text="Press a key…", fill="#fff", font=F["semi"])
             return
         rrect(self, 0, px(3), w, h + px(3), px(10), fill="#0a0a0f", outline="")
-        rrect(self, 0, 0, w, h, px(10), fill="#262634" if self.hover else "#1e1e29",
+        rrect(self, 0, 0, w, h, px(10), fill="#26282d" if self.hover else "#1d1f23",
               outline=VIOLET if self.hover else LINE_HI)
         txt = pretty(self.value) if len(self.value) > 1 else self.value.upper()
         self.create_text(w / 2, h / 2, text=txt, fill=TEXT, font=F["semi"])
@@ -2213,7 +2371,7 @@ class CountDown:
             return
         c, s = self.c, self.size
         c.delete("all")
-        c.create_oval(px(6), px(6), s - px(6), s - px(6), fill="#14141c", outline="#2a2a36", width=px(8))
+        c.create_oval(px(6), px(6), s - px(6), s - px(6), fill="#17181b", outline="#2b2d32", width=px(8))
         frac = el / self.secs
         c.create_arc(px(6), px(6), s - px(6), s - px(6), start=90, extent=-359.9 * (1 - frac), style="arc",
                      outline=W.grad_at(frac), width=px(8))
@@ -2236,7 +2394,7 @@ class RecordPill:
         t.geometry(f"{w}x{h}+{(sw - w) // 2}+{px(18)}")
         c = self.c = tk.Canvas(t, width=w, height=h, bg="#010101", highlightthickness=0)
         c.pack()
-        rrect(c, 1, 1, w - 1, h - 1, h / 2, fill="#16161f", outline="#3a2a3a")
+        rrect(c, 1, 1, w - 1, h - 1, h / 2, fill="#1a1b1e", outline="#3a2a3a")
         self.dot = c.create_oval(px(18), h / 2 - px(6), px(30), h / 2 + px(6), fill="#ef4444", outline="")
         self.txt = c.create_text(px(42), h / 2, text="Recording  0.0 s", fill=TEXT, font=F["semi"], anchor="w")
         hk = " + ".join(x.upper() if len(x) == 1 else x.capitalize()
@@ -2254,6 +2412,36 @@ class RecordPill:
         self.c.itemconfigure(self.dot, fill="#ef4444" if int(el * 2) % 2 == 0 else "#7f1d1d")
 
 
+_instance_mutex = None
+
+
+def acquire_single_instance(wait_s=0.0):
+    """True if this is the only running copy. While an update restarts the app the old copy may still be
+    closing, so the new one can wait for it."""
+    global _instance_mutex
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateMutexW.restype = ctypes.c_void_p
+    end = time.time() + wait_s
+    while True:
+        h = k32.CreateMutexW(None, False, "Local\\Overclutch.SingleInstance")
+        if ctypes.get_last_error() != 183:          # ERROR_ALREADY_EXISTS
+            _instance_mutex = h
+            return True
+        k32.CloseHandle(ctypes.c_void_p(h))
+        if time.time() >= end:
+            return False
+        time.sleep(0.25)
+
+
+def show_running_copy():
+    """Ask the copy that's already running to open its window (same message as clicking its tray icon)."""
+    u32 = ctypes.windll.user32
+    u32.FindWindowW.restype = ctypes.c_void_p
+    hwnd = u32.FindWindowW("OverclutchTray", None)
+    if hwnd:
+        u32.PostMessageW(ctypes.c_void_p(hwnd), traymod.WM_APP_TRAY, 0, traymod.WM_LBUTTONUP)
+
+
 def _thread_error(args):
     log_error(f"thread {getattr(args.thread, 'name', '?')}",
               "".join(traceback.format_exception(args.exc_type, args.exc_value, args.exc_traceback)))
@@ -2266,6 +2454,9 @@ def main():
     except Exception:
         pass
     threading.excepthook = _thread_error
+    if not acquire_single_instance(wait_s=15 if "--updated" in sys.argv else 0):
+        show_running_copy()
+        return
     updater.cleanup_old()
     try:
         traymod.migrate_startup(None if getattr(sys, "frozen", False) else os.path.abspath(__file__))

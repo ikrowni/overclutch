@@ -194,6 +194,10 @@ class XINPUT_STATE(ctypes.Structure):
     _fields_ = [("dwPacketNumber", wt.DWORD), ("Gamepad", XINPUT_GAMEPAD)]
 
 
+class XINPUT_VIBRATION(ctypes.Structure):
+    _fields_ = [("wLeftMotorSpeed", wt.WORD), ("wRightMotorSpeed", wt.WORD)]
+
+
 _xinput = None
 for dll in ("xinput1_4", "xinput1_3", "xinput9_1_0"):
     try:
@@ -373,6 +377,24 @@ class InputState:
         x = ((ji.dwXpos - caps.wXmin) / span) * 2 - 1
         self.stick_x = 0.0 if abs(x) < 0.08 else max(-1.0, min(1.0, x))
         return True
+
+    def rumble(self, pattern):
+        """Buzz the controller: pattern = [(strength 0-1, on_ms, off_ms), ...]. XInput pads only."""
+        if self.controller_api != "xinput" or not _xinput or self.controller is None:
+            return
+        idx = self.controller
+
+        def run():
+            try:
+                for strength, on_ms, off_ms in pattern:
+                    v = int(65535 * strength)
+                    _xinput.XInputSetState(idx, ctypes.byref(XINPUT_VIBRATION(v, v)))
+                    time.sleep(on_ms / 1000)
+                    _xinput.XInputSetState(idx, ctypes.byref(XINPUT_VIBRATION(0, 0)))
+                    time.sleep(off_ms / 1000)
+            except Exception:
+                pass
+        threading.Thread(target=run, daemon=True).start()
 
     def controller_label(self):
         if self.controller is None:
@@ -671,6 +693,53 @@ def hotkey_conflicts(data):
 
 
 TICK_MS = 1000 / 120
+
+
+def timing_check(data, m, budget_ms=5000):
+    """Play a macro's timing without sending any input and measure how far each input lands from where it
+    should. Returns a dict of stats (all in ms)."""
+    if m.get("type") == "conditional":
+        m = next((x for x in data["macros"] if x["id"] == (m.get("right") or m.get("left"))), None)
+        if not m:
+            return None
+    dv = data["delay_vars"]
+    steps = list(m.get("stage1") or [])
+    if m.get("type") == "staged":
+        steps += list(m.get("stage2") or [])
+    planned, t = [], 0.0
+    for s in steps:
+        ty = s["type"]
+        if ty in ("press", "release", "text", "mouse_move", "scroll"):
+            planned.append(t)
+        elif ty == "tap":
+            planned.append(t)
+            t += s.get("hold_ms", 10)
+            planned.append(t)
+        elif ty in ("delay", "delay_var"):
+            t += s["ms"] if ty == "delay" else dv.get(s["var"], s.get("default_ms", 0))
+    if not planned:
+        return None
+    runs = max(3, min(30, int(budget_ms / max(t, 1))))
+    errors = []
+    for _ in range(runs):
+        t0 = time.perf_counter()
+        actual = []
+        for s in steps:
+            ty = s["type"]
+            if ty in ("press", "release", "text", "mouse_move", "scroll"):
+                actual.append((time.perf_counter() - t0) * 1000)
+            elif ty == "tap":
+                actual.append((time.perf_counter() - t0) * 1000)
+                precise_sleep(s.get("hold_ms", 10))
+                actual.append((time.perf_counter() - t0) * 1000)
+            elif ty in ("delay", "delay_var"):
+                precise_sleep(s["ms"] if ty == "delay" else dv.get(s["var"], s.get("default_ms", 0)))
+        errors += [abs(a - p) for a, p in zip(actual, planned)]
+        time.sleep(0.02)
+    errors.sort()
+    return {"runs": runs, "inputs": len(errors), "avg": sum(errors) / len(errors),
+            "p99": errors[min(len(errors) - 1, int(len(errors) * 0.99))], "worst": errors[-1],
+            "within_1ms": sum(e <= 1.0 for e in errors) / len(errors), "length": t}
 
 
 def short_taps(steps, dv, min_ms=TICK_MS):

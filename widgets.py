@@ -1,26 +1,30 @@
-"""Custom-drawn Tk widgets for a modern dark UI (no third-party packages)."""
+"""Custom-drawn Tk widgets (no third-party packages). Flat, neutral panels with one accent colour."""
 import math
 import tkinter as tk
 import tkinter.font as tkfont
 
 # ------------------------------------------------------------------ theme
-BG = "#0b0b10"
-SIDEBAR = "#0f0f16"
-CARD = "#14141c"
-CARD_HI = "#191923"
-FIELD = "#0d0d13"
-LINE = "#23232e"
-LINE_HI = "#34344a"
-TEXT = "#f3f3f7"
-MUTED = "#a1a1b5"
-DIM = "#6c6c82"
-VIOLET = "#8b5cf6"
-VIOLET_SOFT = "#1e1a33"
-VIOLET_LINE = "#4c3d8f"
-OK = "#34d399"
-WARN = "#fbbf24"
-DANGER = "#fb7185"
-GRAD = ["#a78bfa", "#7c5cff", "#5b6cff", "#3b9dff"]
+BG = "#121315"
+SIDEBAR = "#0e0f11"
+CARD = "#17181b"
+CARD_HI = "#1d1f23"
+FIELD = "#0f1012"
+LINE = "#26282d"
+LINE_HI = "#363940"
+TEXT = "#e9eaec"
+MUTED = "#9a9ea7"
+DIM = "#6b6f78"
+ACCENT = "#ff8a3d"          # boost orange: the one accent colour, used for selection, focus and live state
+ACCENT_DIM = "#8a4a22"
+ACCENT_SOFT = "#2a1d14"
+ACCENT_LINE = "#6b3f1f"
+ON_ACCENT = "#151515"       # text drawn on the accent colour
+OK = "#4cc38a"
+WARN = "#e5c454"
+DANGER = "#ef6b6b"
+# older names kept so the rest of the code keeps working
+VIOLET, VIOLET_SOFT, VIOLET_LINE = ACCENT, ACCENT_SOFT, ACCENT_LINE
+GRAD = [ACCENT_DIM, ACCENT]   # only used for the "running" pulse now; fills are solid
 
 S = 1.0  # DPI scale, set by app at startup
 
@@ -34,14 +38,14 @@ F = {}
 
 def init_fonts():
     F.update(
-        title=("Segoe UI Variable Display Semib", 21),
-        h2=("Segoe UI Variable Display Semib", 13),
+        title=("Segoe UI Variable Display Semib", 18),
+        h2=("Segoe UI Variable Display Semib", 12),
         h3=("Segoe UI Variable Display Semib", 11),
         body=("Segoe UI Variable Text", 10),
         semi=("Segoe UI Variable Text Semibold", 10),
         small=("Segoe UI Variable Small", 9),
         smallsemi=("Segoe UI Variable Small Semibol", 8),
-        caps=("Segoe UI Variable Small Semibol", 8),
+        caps=("Segoe UI Variable Text Semibold", 9),
         mono=("Cascadia Mono", 9),
         icon=("Segoe Fluent Icons", 11),
         iconsm=("Segoe Fluent Icons", 9),
@@ -55,10 +59,10 @@ ICONS = dict(macros="", keys="", timing="", activity="", settings="�
              press="", release="", wait="", var="", warn="", chevron="",
              stop="", info="", layers="", split="")
 
-KEY_COLORS = {"jump": "#a78bfa", "move_forward": "#60a5fa", "backward": "#38bdf8", "air_steer_left": "#34d399",
-              "air_steer_right": "#2dd4bf", "air_roll_left": "#f472b6", "air_roll_right": "#fb7185",
-              "boost": "#fbbf24", "powerslide": "#f59e0b", "shift": "#f59e0b"}
-EXTRA = ["#c084fc", "#818cf8", "#4ade80", "#facc15", "#f87171", "#22d3ee"]
+KEY_COLORS = {"jump": "#7fb3ff", "move_forward": "#9ad06b", "backward": "#5fb8a8", "air_steer_left": "#d9a25b",
+              "air_steer_right": "#c98b4f", "air_roll_left": "#c58ad6", "air_roll_right": "#e07a8c",
+              "boost": "#ff8a3d", "powerslide": "#d6c35c", "shift": "#d6c35c"}
+EXTRA = ["#8fb8c9", "#b7a0d8", "#a8c97f", "#d8b36a", "#d98b8b", "#7fc4c0"]
 
 
 def key_color(k):
@@ -123,18 +127,8 @@ def rrect(c, x0, y0, x1, y1, r, **kw):
 
 
 def grad_rrect(c, x0, y0, x1, y1, r, stops=GRAD, tags=()):
-    r = max(0, min(r, (x1 - x0) / 2, (y1 - y0) / 2))
-    w = max(1, x1 - x0)
-    for i in range(int(w)):
-        x = x0 + i + 0.5
-        inset = 0
-        if x < x0 + r:
-            d = x0 + r - x
-            inset = r - math.sqrt(max(0, r * r - d * d))
-        elif x > x1 - r:
-            d = x - (x1 - r)
-            inset = r - math.sqrt(max(0, r * r - d * d))
-        c.create_line(x, y0 + inset, x, y1 - inset, fill=grad_at(i / w, stops), tags=tags)
+    """Accent-filled rounded rectangle (named for history; it is a solid fill)."""
+    return rrect(c, x0, y0, x1, y1, min(r, px(5)), fill=stops[-1], outline="", tags=tags)
 
 
 def bg_of(w):
@@ -150,7 +144,7 @@ class Box(tk.Canvas):
 
     def __init__(self, parent, fill=CARD, outline=LINE, radius=16, pad=16, width=None, **kw):
         super().__init__(parent, bg=bg_of(parent), highlightthickness=0, bd=0, **kw)
-        self.fill, self.outline, self.radius, self.pad = fill, outline, px(radius), px(pad)
+        self.fill, self.outline, self.radius, self.pad = fill, outline, px(min(radius, 6)), px(min(pad, 14))
         self.owidth = 1
         self.fixed_w = width
         if width:
@@ -210,7 +204,7 @@ class Scroll(tk.Frame):
         if b - a >= 0.999:
             return
         h = self.bar.winfo_height()
-        rrect(self.bar, px(3), a * h + 2, px(7), b * h - 2, px(3), fill="#2a2a36", outline="")
+        rrect(self.bar, px(3), a * h + 2, px(7), b * h - 2, px(3), fill="#2b2d32", outline="")
 
     def _drag(self, e):
         a, b = self._span
@@ -273,34 +267,34 @@ class Btn(tk.Canvas):
         w, h = self.winfo_width(), self.h
         if w <= 1:
             w = int(self.cget("width"))
-        r = px(10)
+        r = px(5)
         fg = TEXT
         v = self.variant
         if v == "primary":
-            grad_rrect(self, 0, 0, w, h, r, [mix(c, "#ffffff", .12) for c in GRAD] if self.hover else GRAD)
-            fg = "#ffffff"
+            rrect(self, 0, 0, w, h, r, fill=mix(ACCENT, "#ffffff", .12) if self.hover else ACCENT, outline="")
+            fg = ON_ACCENT
         elif v == "chip":
             if self.active:
-                rrect(self, 1, 1, w - 1, h - 1, h / 2, fill=TEXT, outline=TEXT)
-                fg = "#111116"
+                rrect(self, 1, 1, w - 1, h - 1, r, fill=ACCENT_SOFT, outline=ACCENT_LINE)
+                fg = ACCENT
             else:
-                rrect(self, 1, 1, w - 1, h - 1, h / 2, fill=CARD_HI if self.hover else bg_of(self),
+                rrect(self, 1, 1, w - 1, h - 1, r, fill=CARD_HI if self.hover else bg_of(self),
                       outline=LINE_HI if self.hover else LINE)
                 fg = TEXT if self.hover else MUTED
         elif v == "ghost":
             if self.hover or self.active:
-                rrect(self, 0, 0, w, h, r, fill="#1c1c26", outline="")
+                rrect(self, 0, 0, w, h, r, fill=CARD_HI, outline="")
             fg = TEXT if (self.hover or self.active) else MUTED
         elif v == "danger":
-            rrect(self, 1, 1, w - 1, h - 1, r, fill="#2a1620" if self.hover else bg_of(self),
-                  outline="#6b2a3a" if self.hover else LINE)
-            fg = "#fecdd3" if self.hover else MUTED
+            rrect(self, 1, 1, w - 1, h - 1, r, fill="#2a1717" if self.hover else bg_of(self),
+                  outline="#6b2f2f" if self.hover else LINE)
+            fg = DANGER if self.hover else MUTED
         elif v == "dashed":
             rrect(self, 1, 1, w - 1, h - 1, r, fill=CARD_HI if self.hover else bg_of(self),
-                  outline=LINE_HI if self.hover else "#2c2c3a", dash=() if self.hover else (3, 3))
+                  outline=LINE_HI if self.hover else "#33363c", dash=() if self.hover else (3, 3))
             fg = TEXT if self.hover else MUTED
         else:
-            rrect(self, 1, 1, w - 1, h - 1, r, fill="#232330" if self.hover else "#1b1b25", outline=LINE_HI)
+            rrect(self, 1, 1, w - 1, h - 1, r, fill=CARD_HI if self.hover else CARD, outline=LINE_HI)
         total = self.tw + self.iw + self.gap
         x = (w - total) / 2
         if self.icon:
@@ -313,7 +307,7 @@ class Btn(tk.Canvas):
 
 class Toggle(tk.Canvas):
     def __init__(self, parent, value=False, command=None):
-        self.w, self.h = px(44), px(24)
+        self.w, self.h = px(38), px(20)
         super().__init__(parent, width=self.w, height=self.h, bg=bg_of(parent), highlightthickness=0, bd=0,
                          cursor="hand2")
         self.value, self.command = bool(value), command
@@ -346,14 +340,11 @@ class Toggle(tk.Canvas):
     def draw(self):
         self.delete("all")
         w, h = self.w, self.h
-        if self.pos >= 0.5:
-            grad_rrect(self, 0, 0, w, h, h / 2)
-        else:
-            rrect(self, 0, 0, w, h, h / 2, fill="#2a2a36", outline="")
+        on = self.pos >= 0.5
+        rrect(self, 0, 0, w, h, h / 2, fill=ACCENT if on else "#2b2d32", outline="")
         k = h - px(6)
         x = px(3) + self.pos * (w - k - px(6))
-        self.create_oval(x, px(3) + 1, x + k, px(3) + k + 1, fill="#111118", outline="")
-        self.create_oval(x, px(3), x + k, px(3) + k, fill="#ffffff", outline="")
+        self.create_oval(x, px(3), x + k, px(3) + k, fill=ON_ACCENT if on else "#9a9ea7", outline="")
 
 
 class Slider(tk.Canvas):
@@ -390,12 +381,11 @@ class Slider(tk.Canvas):
         x0, x1, cy = px(10), w - px(10), self.h / 2
         t = 0 if self.hi == self.lo else max(0, min(1, (self.value - self.lo) / (self.hi - self.lo)))
         xv = x0 + t * (x1 - x0)
-        rrect(self, x0, cy - px(3), x1, cy + px(3), px(3), fill="#262633", outline="")
-        if xv - x0 > 2:
-            grad_rrect(self, x0, cy - px(3), xv, cy + px(3), px(3))
-        r = px(8)
-        self.create_oval(xv - r - px(3), cy - r - px(3), xv + r + px(3), cy + r + px(3), fill="#2b2350", outline="")
-        self.create_oval(xv - r, cy - r, xv + r, cy + r, fill="#ffffff", outline="")
+        self.create_rectangle(x0, cy - px(2), x1, cy + px(2), fill="#2b2d32", outline="")
+        if xv - x0 > 1:
+            self.create_rectangle(x0, cy - px(2), xv, cy + px(2), fill=ACCENT, outline="")
+        r = px(7)
+        self.create_oval(xv - r, cy - r, xv + r, cy + r, fill=TEXT, outline=BG, width=2)
 
 
 class Dropdown(tk.Canvas):
@@ -419,7 +409,7 @@ class Dropdown(tk.Canvas):
         self.draw()
 
     def _open(self, e=None):
-        m = tk.Menu(self, tearoff=0, bg="#1a1a24", fg=TEXT, activebackground=VIOLET, activeforeground="#fff",
+        m = tk.Menu(self, tearoff=0, bg=CARD_HI, fg=TEXT, activebackground=ACCENT, activeforeground=ON_ACCENT,
                     bd=0, relief="flat", font=F["body"], disabledforeground=DIM)
         for label, val in self.options:
             if label == "--":
@@ -442,7 +432,7 @@ class Dropdown(tk.Canvas):
         w = self.winfo_width()
         if w <= 1:
             w = int(self.cget("width"))
-        rrect(self, 1, 1, w - 1, self.h - 1, px(9), fill="#191922" if self.hover else FIELD,
+        rrect(self, 1, 1, w - 1, self.h - 1, px(5), fill=CARD_HI if self.hover else FIELD,
               outline=LINE_HI if self.hover else LINE)
         self.create_text(px(11), self.h / 2, text=self.label_fn(self.value), fill=TEXT, font=F["body"], anchor="w")
         self.create_text(w - px(14), self.h / 2 + 1, text=ICONS["chevron"], fill=DIM, font=F["iconsm"])
@@ -450,8 +440,8 @@ class Dropdown(tk.Canvas):
 
 def entry(parent, value, width=8, on_commit=None, font=None, justify="right"):
     e = tk.Entry(parent, width=width, bg=FIELD, fg=TEXT, insertbackground=TEXT, relief="flat", bd=0,
-                 font=font or F["body"], highlightthickness=1, highlightbackground=LINE, highlightcolor=VIOLET,
-                 justify=justify, selectbackground=VIOLET)
+                 font=font or F["body"], highlightthickness=1, highlightbackground=LINE, highlightcolor=ACCENT,
+                 justify=justify, selectbackground=ACCENT_LINE)
     e.insert(0, str(value))
     if on_commit:
         e.bind("<Return>", lambda ev: (on_commit(e.get()), parent.focus_set()))
@@ -464,21 +454,21 @@ def label(parent, text, font=None, fg=TEXT, **kw):
 
 
 class Badges(tk.Canvas):
-    COLORS = {"violet": ("#241d40", "#c4b5fd"), "blue": ("#16233d", "#93c5fd"), "teal": ("#12302c", "#5eead4"),
-              "amber": ("#33290f", "#fcd34d"), "rose": ("#3a1822", "#fda4af"), "gray": ("#1f1f2a", MUTED)}
+    """Facts about a macro as one quiet line ("2-Stage · Repeat"); only problems get colour."""
 
     def __init__(self, parent, items):
-        f = tkfont.Font(font=F["smallsemi"])
-        h = px(22)
-        widths = [f.measure(t) + px(16) for t, _ in items]
-        super().__init__(parent, height=h, width=max(1, sum(widths) + px(6) * len(items)), bg=bg_of(parent),
-                         highlightthickness=0, bd=0)
+        f = tkfont.Font(font=F["small"])
+        sep = "  ·  "
+        h = px(20)
+        width = sum(f.measure(t) for t, _ in items) + f.measure(sep) * max(0, len(items) - 1)
+        super().__init__(parent, height=h, width=max(1, width + 2), bg=bg_of(parent), highlightthickness=0, bd=0)
         x = 0
-        for (t, c), w in zip(items, widths):
-            bgc, fg = self.COLORS.get(c, self.COLORS["gray"])
-            rrect(self, x, 0, x + w, h, px(7), fill=bgc, outline="")
-            self.create_text(x + w / 2, h / 2, text=t, fill=fg, font=F["smallsemi"])
-            x += w + px(6)
+        for i, (t, c) in enumerate(items):
+            if i:
+                self.create_text(x, h / 2, text=sep, fill=DIM, font=F["small"], anchor="w")
+                x += f.measure(sep)
+            self.create_text(x, h / 2, text=t, fill=DANGER if c == "rose" else MUTED, font=F["small"], anchor="w")
+            x += f.measure(t)
 
 
 # ------------------------------------------------------------------ hotkey chips
@@ -533,9 +523,9 @@ class HotkeyChip(tk.Canvas):
             g = px(20) if is_pad else 0
             w = f.measure(txt) + px(18) + (g + px(4) if is_pad else 0)
             if held:
-                grad_rrect(self, x, 0, x + w, h, h / 2 if is_pad else px(8))
+                rrect(self, x, 0, x + w, h, px(4), fill=ACCENT, outline="")
             else:
-                rrect(self, x, 0, x + w, h, h / 2 if is_pad else px(8), fill="#1e1e29", outline=LINE_HI)
+                rrect(self, x, 0, x + w, h, px(4), fill=CARD_HI, outline=LINE_HI)
             tx = x + px(9)
             if is_pad:
                 cx, cy, r = x + px(4) + g / 2, h / 2, g / 2
@@ -545,10 +535,10 @@ class HotkeyChip(tk.Canvas):
                     txt = {"a": "A Button", "b": "B Button", "x": "X Button", "y": "Y Button"}[n]
                     w = f.measure(txt) + px(18) + g + px(4)
                 else:
-                    rrect(self, cx - r, cy - r, cx + r, cy + r, px(6), fill="#33334a", outline="")
+                    rrect(self, cx - r, cy - r, cx + r, cy + r, px(6), fill="#2f3238", outline="")
                     self.create_text(cx, cy, text=PAD_ARROW.get(n, "•"), fill="#fff", font=F["smallsemi"])
                 tx = x + g + px(10)
-            self.create_text(tx, h / 2, text=txt, fill="#fff" if held else TEXT, font=F["smallsemi"], anchor="w")
+            self.create_text(tx, h / 2, text=txt, fill=ON_ACCENT if held else TEXT, font=F["smallsemi"], anchor="w")
             x += w
         self.configure(width=x + 2)
 
@@ -572,14 +562,14 @@ class ControllerView(tk.Canvas):
 
     def _draw(self):
         k = self._p
-        self.create_polygon(k(*[c for pt in self.BODY for c in pt]), smooth=True, fill="#16161f",
-                            outline="#2e2e3e", width=1.2)
+        self.create_polygon(k(*[c for pt in self.BODY for c in pt]), smooth=True, fill="#141518",
+                            outline="#33363c", width=1.2)
         def rr(name, x0, y0, x1, y1, r, text=None):
-            self.items[name] = rrect(self, *k(x0, y0, x1, y1), r * self.k, fill="#20202c", outline="#33334a")
+            self.items[name] = rrect(self, *k(x0, y0, x1, y1), r * self.k, fill="#1d1f23", outline="#363940")
             if text:
                 self.create_text(*k((x0 + x1) / 2, (y0 + y1) / 2), text=text, fill=DIM, font=("Segoe UI Variable Small Semibol", max(6, int(7 * self.k))))
         def circ(name, cx, cy, r, text=None):
-            self.items[name] = self.create_oval(*k(cx - r, cy - r, cx + r, cy + r), fill="#20202c", outline="#33334a")
+            self.items[name] = self.create_oval(*k(cx - r, cy - r, cx + r, cy + r), fill="#1d1f23", outline="#363940")
             if text:
                 self.create_text(*k(cx, cy), text=text, fill=DIM, font=("Segoe UI Variable Small Semibol", max(6, int(7 * self.k))))
         rr("lt", 52, 6, 82, 17, 4, "LT")
@@ -587,7 +577,7 @@ class ControllerView(tk.Canvas):
         rr("lb", 42, 20, 90, 29, 4, "LB")
         rr("rb", 150, 20, 198, 29, 4, "RB")
         circ("l3", 68, 64, 14)
-        self.stick = self.create_oval(*k(62, 58, 74, 70), fill="#3a3a4e", outline="")
+        self.stick = self.create_oval(*k(62, 58, 74, 70), fill="#43464d", outline="")
         rr("dpad_up", 86.5, 78, 97.5, 89, 2.5)
         rr("dpad_down", 86.5, 95, 97.5, 106, 2.5)
         rr("dpad_left", 78, 86.5, 89, 97.5, 2.5)
@@ -612,11 +602,11 @@ class ControllerView(tk.Canvas):
                 col = FACE.get(name, VIOLET)
                 self.itemconfigure(item, fill=col, outline=mix(col, "#ffffff", .5))
             else:
-                self.itemconfigure(item, fill="#20202c", outline="#33334a")
+                self.itemconfigure(item, fill="#1d1f23", outline="#363940")
         dx = sx * 6 * self.k
         self.coords(self.stick, *self._p(62, 58, 74, 70))
         self.move(self.stick, dx, 0)
-        self.itemconfigure(self.stick, fill=VIOLET if abs(sx) > .2 else "#3a3a4e")
+        self.itemconfigure(self.stick, fill=VIOLET if abs(sx) > .2 else "#43464d")
 
 
 # ------------------------------------------------------------------ timeline
@@ -660,7 +650,7 @@ class MiniTimeline(tk.Canvas):
     def draw(self):
         self.delete("all")
         w, h = self.winfo_width(), self.winfo_height()
-        rrect(self, 0, 0, w, h, px(9), fill="#0e0e14", outline="#1d1d27")
+        rrect(self, 0, 0, w, h, px(9), fill="#101113", outline="#222429")
         bars, order, total = compute_bars(self.steps, self.dv)
         if not order:
             self.create_text(w / 2, h / 2, text="Conditional · picks left/right by stick", fill=DIM, font=F["small"])
@@ -696,7 +686,7 @@ class PianoRoll(tk.Canvas):
     def draw(self):
         self.delete("all")
         w, h = self.winfo_width(), self.winfo_height()
-        rrect(self, 0, 0, w, h, px(12), fill="#0d0d13", outline="#1d1d27")
+        rrect(self, 0, 0, w, h, px(12), fill="#0f1012", outline="#222429")
         if not self.order:
             self.create_text(w / 2, h / 2, text="No key presses yet — add steps below", fill=DIM, font=F["small"])
             return
@@ -711,7 +701,7 @@ class PianoRoll(tk.Canvas):
             n = 0
             while n * TICK_MS <= total:
                 x = X(n * TICK_MS)
-                self.create_line(x, top - px(4), x, bottom + px(2), fill="#16161f")
+                self.create_line(x, top - px(4), x, bottom + px(2), fill="#1a1b1e")
                 n += 1
         # axis labels
         nice = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000]
@@ -719,14 +709,14 @@ class PianoRoll(tk.Canvas):
         t = 0
         while t <= total + 0.01:
             x = X(t)
-            self.create_line(x, bottom + px(2), x, bottom + px(6), fill="#2e2e3e")
+            self.create_line(x, bottom + px(2), x, bottom + px(6), fill="#33363c")
             self.create_text(x, bottom + px(15), text=f"{t:g} ms" if t else "0", fill=DIM, font=F["small"])
             t += step
         self.hit = []
         for i, k in enumerate(self.order):
             y = top + i * self.rows_h
             if i:
-                self.create_line(px(12), y, rx, y, fill="#17171f")
+                self.create_line(px(12), y, rx, y, fill="#191a1d")
             cy = y + self.rows_h / 2
             rrect(self, px(14), cy - px(4), px(22), cy + px(4), px(2), fill=key_color(k), outline="")
             name = pretty(k)

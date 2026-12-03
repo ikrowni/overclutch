@@ -12,6 +12,16 @@ EXE_NAME = "Overclutch.exe"
 UA = {"User-Agent": "Overclutch-Updater", "Accept": "application/vnd.github+json"}
 
 
+PACKS_URL = f"https://raw.githubusercontent.com/{REPO}/main/packs/"
+
+
+def fetch_pack(name):
+    """Text of a file from the repo's packs/ folder (index.json or a pack)."""
+    if "/" in name or "\\" in name or ".." in name:
+        raise ValueError("bad pack name")
+    return _get(PACKS_URL + name).decode("utf-8")
+
+
 def parse_version(s):
     nums = [int(x) for x in re.findall(r"\d+", str(s))[:3]]
     return tuple(nums + [0] * (3 - len(nums)))
