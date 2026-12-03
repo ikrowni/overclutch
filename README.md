@@ -20,6 +20,10 @@ Windows may warn the first time ("Windows protected your PC") because the .exe i
 - **Tap vs. hold.** One button, two macros: a quick tap runs one, holding runs the other.
 - **Precise timing editor.** Piano-roll view on a 120 Hz game-tick grid, warnings for presses too short for the game
   to see, repeat-while-held, 2-stage macros, stick-direction pickers and optional humanized timing.
+- **Timing lab.** Logs when every input was due and when it was really sent, with p50/p95/p99, a histogram, a
+  benchmark, a Windows delivery check and CSV export.
+- **Stop key** (F9 by default). Stops every running macro at once, even mid-wait, and lets go of held keys.
+- **Administrator-window warning.** Windows silently drops input sent to apps with higher rights; Overclutch says so.
 - **Timing check.** Plays a macro without pressing anything and shows how closely each input lands on time.
 - **Undo/redo** in the editor (Ctrl+Z / Ctrl+Y).
 - **Macro packs.** Install ready-made macros from the [`packs`](packs) folder of this repo, right from the app.

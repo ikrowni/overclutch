@@ -832,3 +832,47 @@ class PianoRoll(tk.Canvas):
                 self.on_hover(msg)
                 return
         self.on_hover(None)
+
+
+class Histogram(tk.Canvas):
+    """How many values fall in each range (ms). Hover a bar for its count."""
+    EDGES = (0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5)
+
+    def __init__(self, parent, values, height=190):
+        super().__init__(parent, height=px(height), bg=bg_of(parent), highlightthickness=0)
+        e = self.EDGES
+        self.counts = [0] * (len(e) + 1)
+        for v in values:
+            self.counts[next((i for i, x in enumerate(e) if v < x), len(e))] += 1
+        self.names = [f"< {e[0]:g}"] + [f"{a:g}–{b:g}" for a, b in zip(e, e[1:])] + [f"{e[-1]:g}+"]
+        self.hot = None
+        self.bind("<Configure>", lambda ev: self.draw())
+        self.bind("<Motion>", lambda ev: self._at(ev.x))
+        self.bind("<Leave>", lambda ev: self._at(None))
+
+    def _at(self, x):
+        hot = None
+        if x is not None:
+            hot = min(len(self.counts) - 1, int(x / max(1, self.winfo_width()) * len(self.counts)))
+        if hot != self.hot:
+            self.hot = hot
+            self.draw()
+
+    def draw(self):
+        self.delete("all")
+        w, h, n = self.winfo_width(), self.winfo_height(), len(self.counts)
+        if w < 50:
+            return
+        total, top, base, slot = max(1, sum(self.counts)), max(self.counts) or 1, h - px(24), w / n
+        self.create_line(0, base, w, base, fill=LINE_HI)
+        for i, c in enumerate(self.counts):
+            x0, x1 = i * slot + slot * 0.14, (i + 1) * slot - slot * 0.14
+            if c:
+                y = base - max(px(2), (base - px(24)) * c / top)
+                self.create_rectangle(x0, y, x1, base, outline="", fill=mix(ACCENT, TEXT, 0.35) if i == self.hot
+                                      else ACCENT)
+                if i == self.hot or c == top:
+                    self.create_text((x0 + x1) / 2, y - px(9), fill=TEXT, font=F["small"],
+                                     text=f"{c:,} ({c / total * 100:.1f}%)" if i == self.hot else f"{c:,}")
+            self.create_text((x0 + x1) / 2, base + px(13), text=self.names[i] + (" ms" if i == n - 1 else ""),
+                             fill=TEXT if i == self.hot else DIM, font=F["small"])

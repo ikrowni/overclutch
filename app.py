@@ -29,6 +29,7 @@ def _unique_register(self, func, subst=None, needcleanup=1):
 tk.Misc._register = tk.Misc.register = _unique_register
 from tkinter import filedialog
 import engine
+import precision
 import tray as traymod
 import updater
 import widgets as W
@@ -38,7 +39,7 @@ from widgets import (BG, SIDEBAR, CARD, CARD_HI, FIELD, LINE, LINE_HI, TEXT, MUT
                      TICK_MS, rrect, grad_rrect, key_color, hotkey_text, pretty_var, VAR_ORDER, bg_of, mix)
 
 APP_NAME = "Overclutch"
-APP_VERSION = "1.7"
+APP_VERSION = "1.8"
 HERE = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))  # bundled files when frozen
 DATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA", HERE), APP_NAME)
 OLD_DATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA", HERE), "GMA Rebuild")   # before the rename
@@ -81,6 +82,20 @@ def fmt_ms(ms):
     return f"{ms / 1000:.2f} s" if ms >= 1000 else f"{ms:g} ms"
 
 
+def default_panic_key(d):
+    """F9, or the next F-key nothing in this library uses yet."""
+    s, used = d["settings"], set()
+    for v in (s.get("master_toggle_key"), s.get("modifier_key")):
+        used.add(v)
+    used.update(s.get("record_hotkey") or [])
+    for p in d["profiles"]:
+        used.update((p.get("mappings") or {}).values())
+    for m in d["macros"]:
+        used.update(m.get("hotkey") or [])
+        used.update(st.get("key") for sk in ("stage1", "stage2") for st in m.get(sk) or [])
+    return next(([k] for k in ("f9", "f10", "f11", "f7", "f6") if k not in used), [])
+
+
 def migrate(d):
     if "profiles" not in d:
         d["profiles"] = [
@@ -99,6 +114,8 @@ def migrate(d):
                  ("hold_threshold_ms", 200), ("check_updates", True), ("rumble", True),
                  ("macro_view", "list")):
         s.setdefault(k, v)
+    if "panic_key" not in s:
+        s["panic_key"] = default_panic_key(d)
     s["listening"] = True
     return d
 
@@ -190,9 +207,13 @@ class App(tk.Tk):
         self.events = queue.Queue()
         self.inputs = engine.InputState()
         self.executor = engine.Executor(self.store, self.inputs, log=lambda m: self.events.put(("log", m)),
-                                        on_toggle=lambda v: self.events.put(("toggled", v)))
+                                        on_toggle=lambda v: self.events.put(("toggled", v)),
+                                        on_panic=lambda n: self.events.put(("panic", n)),
+                                        on_blocked=lambda exe: self.events.put(("blocked", exe)))
         self.inputs.on_press.append(lambda n: self.events.put(("press", n)))
         self.log_lines = []
+        self._blocked_warned = set()
+        self.lab = {"source": "live", "bench": [], "delivery": [], "busy": False, "note": ""}
         self.view = "macros"
         self.editing = None
         self.scroll = None
@@ -324,6 +345,7 @@ class App(tk.Tk):
         label(r2, ICONS["game"], F["iconsm"], DIM).pack(side="left", padx=(px(1), 0))
         self.prof_text = label(r2, "", F["small"], MUTED, anchor="w")
         self.prof_text.pack(side="left", padx=px(8), fill="x", expand=True)
+        self.block_text = label(st.inner, "", F["small"], WARN, anchor="w", justify="left", wraplength=px(196))
         tk.Frame(st.inner, bg=LINE, height=1).pack(fill="x", pady=px(12))
         mr = tk.Frame(st.inner, bg=CARD)
         mr.pack(fill="x")
@@ -343,12 +365,14 @@ class App(tk.Tk):
         self.store.save()
         self.view = view
         for k, n in self.nav.items():
-            n.set_active(k == view or (view == "editor" and k == "macros") or (view == "keys" and k == "profiles"))
+            n.set_active(k == view or (view == "editor" and k == "macros") or (view == "keys" and k == "profiles")
+                         or (view == "lab" and k == "timing"))
         for w in self.main.winfo_children():
             w.destroy()
         self.cards, self.live_chips, self.stick_meter, self.scroll = {}, [], None, None
         self.live_pads = []
         self.log_box = None
+        self.lab_ui = None
         if view != "editor":
             self.editing = None
         getattr(self, "page_" + view)(**kw)
@@ -698,6 +722,8 @@ class App(tk.Tk):
 
     def set_enabled(self, m, v, rerender=False):
         m["enabled"] = v
+        if not v:
+            self.executor.stop_macro(m["id"])
         self.store.save()
         self.toast(f"{m['name']} {'enabled' if v else 'disabled'}", OK if v else DIM)
         if self.view == "macros":
@@ -1203,6 +1229,7 @@ class App(tk.Tk):
     def delete_macro(self, m):
         def yes():
             self.store.backup("before-delete")
+            self.executor.stop_macro(m["id"])
             self.store.data["macros"].remove(m)
             self.store.save()
             self.go("macros")
@@ -1211,6 +1238,8 @@ class App(tk.Tk):
                      "from Settings → Backups.", "Delete", yes)
 
     def test(self, m):
+        if m["id"] in self.executor.active:      # the button says Stop while the macro runs
+            return self.executor.stop_macro(m["id"])
         CountDown(self, 3, lambda: self.executor.trigger(m, test_mode=True))
         self.log(f"Test: {m['name']} (switch to the game window)")
 
@@ -1237,13 +1266,15 @@ class App(tk.Tk):
                                 ("Every input landed well inside one game tick (8.3 ms) — timing on this PC is solid."
                                  if good else "Some inputs landed late. Close heavy background apps (browsers, "
                                  "recorders) and check again.")))
-            for k, v in (("Average error", f"{res['avg']:.3f} ms"), ("99% of inputs within", f"{res['p99']:.3f} ms"),
+            for k, v in (("Average error", f"{res['avg']:.3f} ms"), ("Half of inputs within", f"{res['p50']:.3f} ms"),
+                         ("95% of inputs within", f"{res['p95']:.3f} ms"),
+                         ("99% of inputs within", f"{res['p99']:.3f} ms"),
                          ("Worst", f"{res['worst']:.3f} ms"), ("Within 1 ms", f"{res['within_1ms'] * 100:.1f}%")):
                 row = tk.Frame(out, bg=bg_of(out))
                 row.pack(fill="x", pady=px(2))
                 label(row, k, F["body"], MUTED).pack(side="left")
                 label(row, v, F["mono"], TEXT if good or k != "Worst" else WARN).pack(side="right")
-            label(out, "Measures this PC's scheduling. Windows' own input delivery adds well under 0.1 ms on top.",
+            label(out, "Measures this PC's scheduling. Timing → Timing lab also measures how fast Windows delivers input.",
                   F["small"], DIM, wraplength=px(410), justify="left").pack(anchor="w", pady=(px(10), 0))
 
         def work():
@@ -1640,7 +1671,8 @@ class App(tk.Tk):
     # ------------------------------------------------------------------ timing page
     def page_timing(self):
         sc, body = self.new_scroll()
-        self.header(body, "Timing", "Shared timing values. Changes apply instantly — no restart needed.")
+        head = self.header(body, "Timing", "Shared timing values. Changes apply instantly — no restart needed.")
+        Btn(head, "Timing lab", None, lambda: self.go("lab")).pack(side="right", anchor="s")
         dv = self.store.data["delay_vars"]
         users = {}
         for m in self.store.data["macros"]:
@@ -1721,6 +1753,153 @@ class App(tk.Tk):
                 self.go("timing")
         self.prompt("New timing variable", "Name (e.g. my_flick_delay_ms)", done, "Create")
 
+    # ------------------------------------------------------------------ timing lab
+    LAB_SOURCES = (("live", "Real macros"), ("bench", "Benchmark"), ("delivery", "Delivery"))
+    LAB_HELP = {"live": "Every input your macros have sent since the app started: when it was due and when it was "
+                        "really sent.",
+                "bench": "300 waits of 2–30 ms on the playback engine. Nothing is sent.",
+                "delivery": "How long Windows takes to pass an input on. Sends F24, which no keyboard has, and "
+                            "catches it before any app sees it."}
+
+    def page_lab(self):
+        sc, body = self.new_scroll()
+        bar = tk.Frame(body, bg=BG)
+        bar.pack(fill="x", pady=(0, px(10)))
+        Btn(bar, "Timing", ICONS["back"], lambda: self.go("timing"), "ghost", small=True).pack(side="left")
+        head = self.header(body, "Timing lab", "How close every input lands to when it should.")
+        Btn(head, "Export CSV…", None, self._lab_export).pack(side="right", anchor="s", padx=(px(8), 0))
+        run = Btn(head, "Run benchmark", ICONS["play"], self._lab_run, "primary", width=px(170))
+        fr = tk.Frame(body, bg=BG)
+        fr.pack(fill="x")
+        chips = {}
+        for key, text in self.LAB_SOURCES:
+            chips[key] = Btn(fr, text, variant="chip", small=True, command=lambda k=key: self._lab_pick(k))
+            chips[key].pack(side="left", padx=(0, px(6)))
+        Btn(fr, "Clear", None, self._lab_clear, "ghost", small=True).pack(side="right")
+        note = label(body, "", F["small"], DIM, anchor="w", justify="left")
+        note.pack(fill="x", pady=(px(10), px(12)))
+        out = tk.Frame(body, bg=BG)
+        out.pack(fill="x")
+        self.lab_ui = {"run": run, "chips": chips, "note": note, "out": out, "sig": None, "next": 0}
+        self._lab_tick()
+
+    def _lab_events(self):
+        src = self.lab["source"]
+        return self.executor.timing.snapshot() if src == "live" else self.lab[src]
+
+    def _lab_pick(self, src):
+        self.lab["source"], self.lab["note"] = src, ""
+        self.lab_ui["sig"] = None
+        self._lab_tick()
+
+    def _lab_clear(self):
+        src = self.lab["source"]
+        if src == "live":
+            self.executor.timing.clear()
+        else:
+            self.lab[src] = []
+        self.lab["note"], self.lab_ui["sig"] = "", None
+        self._lab_tick()
+
+    def _lab_tick(self):
+        """Redraw when there is something new, at most twice a second."""
+        ui, src = self.lab_ui, self.lab["source"]
+        if not ui["out"].winfo_exists():
+            return
+        sig = (src, self.executor.timing.total if src == "live" else id(self.lab[src]), self.lab["busy"],
+               self.lab["note"])
+        if sig == ui["sig"] or (ui["sig"] and time.time() < ui["next"]):
+            return
+        ui["sig"], ui["next"] = sig, time.time() + 0.5
+        for k, b in ui["chips"].items():
+            b.set(active=k == src)
+        if src == "live":
+            ui["run"].pack_forget()
+        else:
+            ui["run"].set(text="Measuring…" if self.lab["busy"] else
+                          "Run benchmark" if src == "bench" else "Measure delivery")
+            ui["run"].pack(side="right", anchor="s")
+        ui["note"].configure(text=self.lab["note"] or self.LAB_HELP[src], fg=WARN if self.lab["note"] else DIM)
+        for w in ui["out"].winfo_children():
+            w.destroy()
+        ev = self._lab_events()
+        if not ev:
+            label(ui["out"], "No measurements yet", F["h2"]).pack(pady=(px(60), px(2)))
+            label(ui["out"], "Run a macro and its timing shows up here." if src == "live" else
+                  "Press the button above to start.", F["body"], DIM).pack()
+            return
+        errs = precision.errors_ms(ev)
+        st = precision.summarize(errs)
+        stats = tk.Frame(ui["out"], bg=CARD, highlightthickness=1, highlightbackground=LINE)
+        stats.pack(fill="x")
+        for n, (name, val, warn) in enumerate((
+                ("Inputs", f"{st['count']:,}", False), ("Average", f"{st['avg']:.3f} ms", False),
+                ("p50", f"{st['p50']:.3f} ms", False), ("p95", f"{st['p95']:.3f} ms", st["p95"] > 1),
+                ("p99", f"{st['p99']:.3f} ms", st["p99"] > 2), ("Max", f"{st['worst']:.3f} ms", st["worst"] > 4),
+                ("Within 1 ms", f"{int(st['within_1ms'] * 1000) / 10:g}%", st["within_1ms"] < 0.95))):
+            stats.grid_columnconfigure(n, weight=1, uniform="s")
+            c = tk.Frame(stats, bg=CARD)
+            c.grid(row=0, column=n, sticky="w", padx=px(14), pady=px(12))
+            label(c, name, F["small"], MUTED).pack(anchor="w")
+            label(c, val, F["h2"], WARN if warn else TEXT).pack(anchor="w")
+        label(ui["out"], "Delivery time" if src == "delivery" else "Timing error", F["caps"], MUTED).pack(
+            anchor="w", pady=(px(18), px(8)))
+        box = tk.Frame(ui["out"], bg=CARD, highlightthickness=1, highlightbackground=LINE)
+        box.pack(fill="x")
+        W.Histogram(box, [abs(e) for e in errs]).pack(fill="x", padx=px(14), pady=px(12))
+        label(ui["out"], "Latest inputs", F["caps"], MUTED).pack(anchor="w", pady=(px(18), px(8)))
+        box = tk.Frame(ui["out"], bg=CARD, highlightthickness=1, highlightbackground=LINE)
+        box.pack(fill="x")
+        cols = (("Macro", 3, "w"), ("Input", 3, "w"), ("Delivered after" if src == "delivery" else "Error", 2, "e"),
+                ("Send call", 2, "e"))
+        for n, (name, weight, side) in enumerate(cols):
+            box.grid_columnconfigure(n, weight=weight, uniform="t")
+            label(box, name, F["small"], DIM).grid(row=0, column=n, sticky=side, padx=px(14), pady=(px(8), px(4)))
+        for r, e in enumerate(reversed(ev[-12:]), 1):
+            err = (e.sent - e.due) / 1e6
+            for n, (v, font, fg) in enumerate((
+                    (e.macro, F["body"], TEXT), (e.what, F["body"], MUTED),
+                    (f"{err:+.3f} ms", F["mono"], WARN if abs(err) > 2 else TEXT),
+                    (f"{(e.done - e.sent) / 1e6:.3f} ms" if src == "live" else
+                     f"{(e.done - e.due) / 1e6:.3f} ms" if src == "delivery" else "—", F["mono"], MUTED))):
+                label(box, v, font, fg).grid(row=r, column=n, sticky=cols[n][2], padx=px(14),
+                                             pady=(0, px(8 if r == min(12, len(ev)) else 2)))
+
+    def _lab_run(self):
+        if self.lab["busy"]:
+            return
+        src = self.lab["source"]
+        self.lab.update(busy=True, note="")
+
+        def done(ev):
+            self.lab["busy"] = False
+            if ev:
+                self.lab[src] = ev
+            else:
+                self.lab["note"] = ("Windows didn't hand the test keys back. If an administrator window is in front, "
+                                    "switch away from it and try again.")
+
+        def work():
+            ev = None
+            try:
+                ev = engine.loopback_check() if src == "delivery" else precision.benchmark()
+            finally:
+                self.events.put(("call", lambda: done(ev)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _lab_export(self):
+        ev = self._lab_events()
+        if not ev:
+            return self.toast("Nothing to export yet", WARN)
+        path = filedialog.asksaveasfilename(parent=self, defaultextension=".csv", filetypes=[("CSV", "*.csv")],
+                                            initialfile=f"overclutch-timing-{self.lab['source']}.csv")
+        if path:
+            try:
+                precision.write_csv(path, ev)
+                self.toast(f"Exported {len(ev)} rows", OK)
+            except OSError as ex:
+                self.toast(f"Couldn't save: {ex}", DANGER)
+
     # ------------------------------------------------------------------ activity page
     def page_activity(self):
         body = tk.Frame(self.main, bg=BG)
@@ -1750,7 +1929,8 @@ class App(tk.Tk):
 
     def _log_insert(self, ln):
         t, msg = ln
-        tag = "run" if msg.startswith(("Running", "Test", "Record")) else "warn" if "paused" in msg else \
+        tag = "run" if msg.startswith(("Running", "Test", "Record")) else \
+            "warn" if "paused" in msg or msg.startswith(("Blocked", "Stopped")) else \
             "prof" if msg.startswith("Now in") else ""
         self.log_box.insert("end", t + "   ", "t")
         self.log_box.insert("end", msg + "\n", tag)
@@ -1789,8 +1969,17 @@ class App(tk.Tk):
 
         b = section("Controls")
         r = row(b, "Master on/off key", "Press anytime (even in-game) to pause or resume all macros.", True)
-        KeyButton(r, s.get("master_toggle_key", "f8"), lambda v: self._setting("master_toggle_key", v), self).pack(
+        KeyButton(r, s.get("master_toggle_key", "f8"), self._set_master_key, self).pack(
             side="right")
+        r = row(b, "Stop key", "Stops every running macro at once, even in the middle of a wait, and lets go of any "
+                "keys it holds. Macros stay on. Can be a key, a controller button or a combo.")
+        pk = s.get("panic_key") or []
+        if pk:
+            Btn(r, "Clear", None, lambda: (self._setting("panic_key", []), self.go("settings")), "ghost",
+                small=True).pack(side="right", padx=(px(6), 0))
+        Btn(r, "Change" if pk else "Choose", None, self._change_panic_key, small=True).pack(side="right",
+                                                                                           padx=(px(10), 0))
+        HotkeyChip(r, pk, "None").pack(side="right")
         r = row(b, "Modifier button", "Hold it to switch your buttons to their alternate macros, e.g. hold Back and "
                 "press D-Pad Left for a second macro on the same button. Set a macro to the alternate layer in its "
                 "editor (Hotkey → Hold …).")
@@ -1915,6 +2104,23 @@ class App(tk.Tk):
         self.capture_combo("Record hotkey", "Hold the key combination you want (keyboard only).",
                            lambda hk: (self._setting("record_hotkey", hk), self.go("settings")),
                            keyboard_only=True)
+
+    def _set_master_key(self, v):
+        s = self.store.data["settings"]
+        self._setting("master_toggle_key", v)
+        if s.get("panic_key") == [v]:       # one key can't be both: move the stop key to a free one
+            s["panic_key"] = default_panic_key(self.store.data)
+            self.store.save()
+            self.go("settings")
+
+    def _change_panic_key(self):
+        def save(hk):
+            if hk == [self.store.data["settings"].get("master_toggle_key")]:
+                return self.toast("That's already your master on/off key", WARN)
+            self._setting("panic_key", hk)
+            self.go("settings")
+        self.capture_combo("Stop key", "Press the key, controller button or combo that should stop every running "
+                           "macro. Pick something you don't use in game.", save)
 
     def _restore_backup(self, path, when):
         def yes():
@@ -2100,6 +2306,7 @@ class App(tk.Tk):
     # ------------------------------------------------------------------ tray / sound / input plumbing
     def _tray_menu(self):
         return [("open", "Open " + APP_NAME),
+                ("stop", "Stop running macros"),
                 ("toggle", "Pause macros" if self.executor.enabled else "Resume macros"),
                 ("sep", None), ("quit", "Quit")]
 
@@ -2108,10 +2315,26 @@ class App(tk.Tk):
             self.deiconify()
             self.lift()
             self.focus_force()
+        elif c == "stop":
+            self.executor.panic()
         elif c == "toggle":
             self.executor.set_enabled(not self.executor.enabled)
         elif c == "quit":
             self._quit()
+
+    def _warn_blocked(self, exe):
+        """The active window has administrator rights: Windows silently drops what we send. Say so once per app."""
+        exe = exe or "This window"
+        if exe in self._blocked_warned:
+            return
+        self._blocked_warned.add(exe)
+        text = (f"{exe} is running as administrator, so Windows blocks input from {APP_NAME}. Start {exe} normally, "
+                f"or run {APP_NAME} as administrator if you trust it.")
+        self.log("Blocked: " + text)
+        try:
+            self.tray.notify("Macros can't reach this window", text)
+        except Exception:
+            pass
 
     def _chime(self, on):
         if self.store.data["settings"].get("rumble", True):
@@ -2150,6 +2373,12 @@ class App(tk.Tk):
                     self.log(val)
                 elif kind == "toggled":
                     self._chime(val)
+                elif kind == "panic":
+                    self.toast(f"Stopped {val} macro{'s' if val > 1 else ''}", WARN)
+                    if self.store.data["settings"].get("sound_cues", True):
+                        threading.Thread(target=lambda: winsound.Beep(440, 120), daemon=True).start()
+                elif kind == "blocked":
+                    self._warn_blocked(val)
                 elif kind == "call":
                     val()
                 elif kind == "update":
@@ -2202,6 +2431,20 @@ class App(tk.Tk):
                 self.tray.set_tip(APP_NAME + " — " + ("active" if on else "paused"))
             except Exception:
                 pass
+        blk = self.inputs.fg_exe if self.inputs.fg_blocked else None
+        if blk != getattr(self, "_last_blk", None):
+            self._last_blk = blk
+            if blk:
+                self.block_text.configure(text=f"{blk} runs as administrator, so macros and keyboard hotkeys can't "
+                                               "reach it")
+                self.block_text.pack(anchor="w", fill="x", pady=(px(8), 0), after=self.prof_text.master)
+                if game_names:
+                    self._warn_blocked(blk)
+            else:
+                self.block_text.pack_forget()
+                self.executor.recover_lost()
+        if self.lab_ui:
+            self._lab_tick()
         now = time.time()
         if pad is not None:     # slow "breathing" dot while a controller is connected
             self.pad_dot.itemconfigure(self.pad_oval, fill=mix(OK, "#1f4d38", (math.sin(now * 2.4) + 1) / 4))
@@ -2236,9 +2479,9 @@ class App(tk.Tk):
                 b.set_outline(LINE, 1)
         if self.view == "editor" and self.editing is not None and getattr(self, "test_btn", None) and \
                 self.test_btn.winfo_exists():
-            want = "Running…" if self.editing["id"] in active else "Test in 3s"
+            want = "Stop" if self.editing["id"] in active else "Test in 3s"
             if self.test_btn.text != want:
-                self.test_btn.set(text=want)
+                self.test_btn.set(text=want, icon=ICONS["stop" if want == "Stop" else "play"])
         if self.stick_meter is not None:
             self._draw_stick(self.inputs.stick_x)
         self.after(33, self._live)

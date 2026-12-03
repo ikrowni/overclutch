@@ -1,11 +1,13 @@
 """Input/output engine: XInput controller + keyboard/mouse polling, SendInput output, foreground-app
 detection for game profiles, a recorder, and macro execution with staged / repeat semantics."""
 import ctypes, ctypes.wintypes as wt, threading, time, random, os
+import precision
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 winmm = ctypes.WinDLL("winmm")
-winmm.timeBeginPeriod(1)
+winmm.timeBeginPeriod(1)      # keeps animations smooth; macro timing does not depend on it
+precision.prepare_process()
 
 # ---------------------------------------------------------------- output (SendInput)
 ULONG_PTR = ctypes.c_size_t
@@ -91,15 +93,19 @@ def send_key(name, down):
     _send(inp)
 
 
-def send_text(text):
-    for ch in text:
-        for up in (False, True):
-            inp = INPUT()
-            inp.type = 1
-            inp.u.ki.wScan = ord(ch)
-            inp.u.ki.dwFlags = KEYEVENTF_UNICODE | (KEYEVENTF_KEYUP if up else 0)
-            _send(inp)
-        time.sleep(0.004)
+def send_char(unit):
+    """Type one UTF-16 code unit."""
+    for up in (False, True):
+        inp = INPUT()
+        inp.type = 1
+        inp.u.ki.wScan = unit
+        inp.u.ki.dwFlags = KEYEVENTF_UNICODE | (KEYEVENTF_KEYUP if up else 0)
+        _send(inp)
+
+
+def text_units(text):
+    raw = text.encode("utf-16-le", "surrogatepass")
+    return [int.from_bytes(raw[i:i + 2], "little") for i in range(0, len(raw), 2)]
 
 
 def mouse_move(x, y):
@@ -127,18 +133,6 @@ def cursor_pos():
     return p.x, p.y
 
 
-def precise_sleep(ms, cancel=None):
-    end = time.perf_counter() + ms / 1000.0
-    while True:
-        rem = end - time.perf_counter()
-        if rem <= 0 or (cancel and cancel.is_set()):
-            return
-        if rem > 0.002:
-            time.sleep(rem - 0.0015)
-        else:
-            time.sleep(0)  # yield the GIL while spinning the last ~1.5 ms
-
-
 # ---------------------------------------------------------------- foreground app detection
 kernel32.OpenProcess.restype = wt.HANDLE
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
@@ -162,8 +156,59 @@ def exe_of_window(hwnd):
     return None
 
 
-def foreground_exe():
-    return exe_of_window(user32.GetForegroundWindow())
+advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+user32.GetForegroundWindow.restype = wt.HWND
+user32.GetWindowThreadProcessId.argtypes = (wt.HWND, ctypes.POINTER(wt.DWORD))
+kernel32.OpenProcess.argtypes = (wt.DWORD, wt.BOOL, wt.DWORD)
+kernel32.CloseHandle.argtypes = (wt.HANDLE,)
+kernel32.QueryFullProcessImageNameW.argtypes = (wt.HANDLE, wt.DWORD, wt.LPWSTR, ctypes.POINTER(wt.DWORD))
+advapi32.OpenProcessToken.argtypes = (wt.HANDLE, wt.DWORD, ctypes.POINTER(wt.HANDLE))
+advapi32.GetTokenInformation.argtypes = (wt.HANDLE, ctypes.c_int, wt.LPVOID, wt.DWORD, ctypes.POINTER(wt.DWORD))
+advapi32.GetSidSubAuthorityCount.restype = ctypes.POINTER(ctypes.c_ubyte)
+advapi32.GetSidSubAuthorityCount.argtypes = (wt.LPVOID,)
+advapi32.GetSidSubAuthority.restype = ctypes.POINTER(wt.DWORD)
+advapi32.GetSidSubAuthority.argtypes = (wt.LPVOID, wt.DWORD)
+
+
+def integrity_level(pid):
+    """A process's integrity level (0x2000 = normal, 0x3000 = administrator), or None when Windows won't say."""
+    h = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not h:
+        return None
+    tok = wt.HANDLE()
+    try:
+        if not advapi32.OpenProcessToken(h, 0x8, ctypes.byref(tok)):     # TOKEN_QUERY
+            return None
+        n = wt.DWORD()
+        advapi32.GetTokenInformation(tok, 25, None, 0, ctypes.byref(n))   # TokenIntegrityLevel
+        buf = ctypes.create_string_buffer(max(n.value, 16))
+        if not advapi32.GetTokenInformation(tok, 25, buf, len(buf), ctypes.byref(n)):
+            return None
+        sid = ctypes.cast(buf, ctypes.POINTER(ctypes.c_void_p))[0]
+        return advapi32.GetSidSubAuthority(sid, advapi32.GetSidSubAuthorityCount(sid)[0] - 1)[0]
+    finally:
+        if tok:
+            kernel32.CloseHandle(tok)
+        kernel32.CloseHandle(h)
+
+
+OWN_INTEGRITY = integrity_level(os.getpid())
+
+
+def input_blocked(pid):
+    """True when Windows will drop our input to this process because it runs with higher rights than we do
+    (SendInput reports success anyway). Unknown counts as not blocked, so protected games don't raise false alarms."""
+    lvl = integrity_level(pid) if pid else None
+    return bool(lvl is not None and OWN_INTEGRITY is not None and lvl > OWN_INTEGRITY)
+
+
+def foreground():
+    """(exe name, pid) of the active window."""
+    hwnd = user32.GetForegroundWindow()
+    pid = wt.DWORD()
+    if hwnd:
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return (exe_of_window(hwnd) if hwnd else None), pid.value
 
 
 def open_apps():
@@ -299,6 +344,8 @@ class InputState:
         self._next_scan = 0.0
         self._di = None              # (id, kind, caps) of the DirectInput pad in use
         self.fg_exe = None
+        self.fg_blocked = False      # the active window runs as administrator and we don't
+        self._fg_pid = None
         self.on_press = []      # callbacks(name)
         self.recording = None   # list of (t_ms, name, down) while recording
         self._rec_t0 = 0.0
@@ -414,7 +461,10 @@ class InputState:
             if now - last_fg > 0.25:
                 last_fg = now
                 try:
-                    self.fg_exe = foreground_exe()
+                    self.fg_exe, pid = foreground()
+                    if pid != self._fg_pid:
+                        self._fg_pid = pid
+                        self.fg_blocked = input_blocked(pid)
                 except Exception:
                     pass
             names |= kb_names
@@ -492,6 +542,14 @@ def profile_of(data, pid):
 
 
 # ---------------------------------------------------------------- macro execution
+class Run:
+    """One playing macro: its stop token, its timeline and the keys it is holding down."""
+
+    def __init__(self, m):
+        self.m, self.stop, self.down = m, precision.StopToken(), set()
+        self.clock = precision.Clock(self.stop)
+
+
 class Executor:
     """Runs macros. Semantics:
     - Stage 1 runs (looping back-to-back while the hotkey is held if stage1_repeat_while_held).
@@ -501,14 +559,19 @@ class Executor:
     - A macro already running ignores duplicate triggers.
     Macros only fire when their profile is active (its app is in front, or it has no apps = global)."""
 
-    def __init__(self, store, inputs, log=print, on_toggle=None):
+    def __init__(self, store, inputs, log=print, on_toggle=None, on_panic=None,
+                 on_blocked=None):
         self.store, self.inputs, self.log, self.on_toggle = store, inputs, log, on_toggle
+        self.on_panic, self.on_blocked = on_panic, on_blocked
+        self.timing = precision.TimingLog()
         self.active = set()
-        self.cancel = threading.Event()
-        self.down_keys = set()
+        self.runs = set()
+        self.lock = threading.RLock()   # guards `runs` and every press, so nothing is sent after a stop
+        self._lost = set()       # keys let go while an administrator window was eating our input
         self.enabled = True
         self.suspended = False   # e.g. while recording
         self.capturing = False   # while a key/hotkey is being assigned
+        self._stops = 0          # counts stop-alls, so a pending tap/hold decision knows it was called off
         self._resolving = set()  # tap/hold decisions in progress
         inputs.on_press.append(self._on_press)
 
@@ -523,7 +586,19 @@ class Executor:
         if self.on_toggle:
             self.on_toggle(v)
 
+    def panic(self):
+        """Stop every macro now and let go of every key they hold. Macros stay switched on."""
+        n = self.stop_all()
+        if n:
+            self.log(f"Stopped {n} running macro{'s' if n > 1 else ''} (stop key)")
+            if self.on_panic:
+                self.on_panic(n)
+
     def _on_press(self, name):
+        pk = self.store.data["settings"].get("panic_key") or []
+        if name in pk and all(h == name or self.inputs.is_held(h) for h in pk):
+            if self.runs or self._resolving:
+                return self.panic()      # works even while paused, recording or assigning keys
         if self.capturing:      # the user is assigning a key in the app: don't fire macros or the master key
             return
         s = self.store.data["settings"]
@@ -560,6 +635,7 @@ class Executor:
 
     def _resolve_tap_hold(self, deferred, key):
         """Let go before the hold time = tap; still holding when it runs out = hold."""
+        gen = self._stops
         try:
             limit = self.store.data["settings"].get("hold_threshold_ms", 200) / 1000.0
             ref = deferred[0]
@@ -570,101 +646,169 @@ class Executor:
                     kind = "tap"
                     break
                 time.sleep(0.001)
-            if self.enabled and not self.suspended and not self.capturing:
-                for m in deferred:
-                    if trigger_of(m) == kind:
-                        self.trigger(m)
+            with self.lock:
+                if self.enabled and not self.suspended and not self.capturing and gen == self._stops:
+                    for m in deferred:
+                        if trigger_of(m) == kind:
+                            self.trigger(m)
         finally:
             self._resolving.discard(key)
 
     def trigger(self, m, test_mode=False):
-        if m["id"] in self.active:
-            return
-        self.active.add(m["id"])
-        threading.Thread(target=self._run_macro, args=(m, test_mode), daemon=True).start()
+        with self.lock:
+            if m["id"] in self.active or not (self.enabled or test_mode):
+                return
+            self.active.add(m["id"])
+            run = Run(m)
+            self.runs.add(run)
+        if getattr(self.inputs, "fg_blocked", False) and self.on_blocked:
+            self.on_blocked(self.inputs.fg_exe)
+        threading.Thread(target=self._run_macro, args=(run, m, test_mode), daemon=True).start()
+
+    def _halt(self, runs):
+        with self.lock:
+            for r in runs:
+                r.stop.set()
+                for k in list(r.down):
+                    self._release(k)
+                r.down.clear()
+        return len(runs)
 
     def stop_all(self):
-        self.cancel.set()
-        for k in list(self.down_keys):
-            send_key(k, False)
-        self.down_keys.clear()
-        time.sleep(0.02)
-        self.cancel.clear()
+        """Stop everything and release held keys. Once this returns no stopped macro can press anything."""
+        with self.lock:
+            self._stops += 1
+            return self._halt([r for r in self.runs if not r.stop.is_set()])
+
+    def stop_macro(self, mid):
+        with self.lock:
+            self._halt([r for r in self.runs if r.m["id"] == mid and not r.stop.is_set()])
+
+    def _release(self, k):
+        send_key(k, False)
+        if getattr(self.inputs, "fg_blocked", False):
+            self._lost.add(k)
+
+    def recover_lost(self):
+        """After an administrator window loses focus: repeat the key releases it swallowed."""
+        with self.lock:
+            if self._lost and not getattr(self.inputs, "fg_blocked", False):
+                busy = set().union(*(r.down for r in self.runs))
+                for k in self._lost - busy:
+                    send_key(k, False)
+                self._lost.clear()
+
+    def _emit(self, run, what, fn, *args, key=None, down=None):
+        """Send one input at its deadline and log how close it was. False once the run is stopped."""
+        with self.lock:
+            if run.stop.is_set():
+                return False
+            due, sent = run.clock.due, precision.now_ns()
+            if key is not None and not down:
+                run.down.discard(key)
+                self._release(key)
+            else:
+                if key is not None:
+                    run.down.add(key)
+                fn(*args)
+            done = precision.now_ns()
+        run.clock.settle(sent)
+        self.timing.add(run.m["name"], what, due, sent, done)
+        return True
+
+    def _key_event(self, run, k, down):
+        return self._emit(run, f"{k} {'down' if down else 'up'}", send_key, k, down, key=k, down=down)
 
     def _held(self, m, test_mode):
         return (not test_mode) and all(self.inputs.is_held(h) for h in
                                        (full_hotkey(m, self.store.data["settings"]) or ["?"]))
 
-    def _run_steps(self, m, steps, mine):
+    def _run_steps(self, run, m, steps):
+        """Play steps on the run's timeline. False as soon as the run is stopped."""
         dv = self.store.data["delay_vars"]
         var = self.store.data["settings"].get("humanize_variance_percent", 8) / 100.0
-        for s in steps:
-            if self.cancel.is_set():
-                return
-            t = s["type"]
+        clock = run.clock
+        for s in list(steps):
+            if run.stop.is_set():
+                return False
+            t, ok = s["type"], True
             if t in ("press", "release"):
-                k = self._key(m, s["key"])
-                send_key(k, t == "press")
-                for ks in (self.down_keys, mine):
-                    (ks.add if t == "press" else ks.discard)(k)
+                ok = self._key_event(run, self._key(m, s["key"]), t == "press")
             elif t == "tap":
                 k = self._key(m, s["key"])
-                send_key(k, True)
-                precise_sleep(s.get("hold_ms", 10), self.cancel)
-                send_key(k, False)
+                ok = self._key_event(run, k, True) and clock.wait(s.get("hold_ms", 10)) and \
+                    self._key_event(run, k, False)
             elif t in ("delay", "delay_var"):
                 ms = s["ms"] if t == "delay" else dv.get(s["var"], s.get("default_ms", 0))
                 if m.get("humanize") and ms > 0:
                     ms = max(0, ms * (1 + random.uniform(-var, var)))
-                precise_sleep(ms, self.cancel)
+                ok = clock.wait(ms)
             elif t == "text":
-                send_text(s.get("text", ""))
+                for u in text_units(s.get("text", "")):
+                    if not (self._emit(run, "text", send_char, u) and clock.wait(4)):
+                        return False
             elif t == "mouse_move":
-                mouse_move(s.get("x", 0), s.get("y", 0))
+                ok = self._emit(run, "mouse move", mouse_move, s.get("x", 0), s.get("y", 0))
             elif t == "scroll":
-                mouse_scroll(s.get("clicks", 1))
+                ok = self._emit(run, "scroll", mouse_scroll, s.get("clicks", 1))
+            if not ok:
+                return False
+        return True
 
-    def _run_stage(self, m, steps, repeat, test_mode, mine):
-        self._run_steps(m, steps, mine)
-        # Loops back-to-back; any gap comes from the macro's own trailing delay step.
-        has_delay = any(s["type"] in ("delay", "delay_var", "tap") for s in steps)
+    def _run_stage(self, run, m, steps, repeat, test_mode):
         loops = 0
-        while repeat and not self.cancel.is_set() and (self._held(m, test_mode) if not test_mode else loops < 2):
-            if not has_delay:
-                precise_sleep(1, self.cancel)
-            self._run_steps(m, steps, mine)
+        while True:
+            due = run.clock.due
+            if not self._run_steps(run, m, steps):
+                return False
+            if not repeat or not (loops < 2 if test_mode else self._held(m, False)):
+                return True
+            # Loops back-to-back; any gap comes from the macro's own trailing delay step.
+            if run.clock.due - due < 1_000_000 and not run.clock.wait(1):
+                return False
             loops += 1
 
-    def _run_macro(self, m, test_mode):
-        mine = set()
+    def _run_macro(self, run, m, test_mode):
         try:
-            if m["type"] == "conditional":
-                dz = self.store.data["settings"].get("stick_deadzone", 0.35)
-                side = "left" if self.inputs.stick_x < -dz else "right"
-                target = self.store.get(m.get(side))
-                self.log(f"{m['name']}: stick {self.inputs.stick_x:+.2f} → {side}")
-                if target:
-                    self._run_stage(target, target.get("stage1", []), False, test_mode, mine)
-                return
-            self.log(f"Running {m['name']}")
-            self._run_stage(m, m.get("stage1", []), m.get("stage1_repeat_while_held"), test_mode, mine)
-            if m["type"] == "staged" and m.get("stage2") and not self.cancel.is_set():
-                go = self._held(m, test_mode) or test_mode
-                if not go:
-                    window = self.store.data["settings"].get("stage2_window_ms", 100)
-                    end = time.perf_counter() + window / 1000
-                    while time.perf_counter() < end:
-                        if self._held(m, False):
-                            go = True
-                            break
-                        precise_sleep(1)
-                if go:
-                    self._run_stage(m, m["stage2"], m.get("stage2_repeat_while_held"), test_mode, mine)
+            with precision.realtime_thread():
+                run.clock.restart()
+                self._play(run, m, test_mode)
         finally:
-            for k in mine:
-                send_key(k, False)
-                self.down_keys.discard(k)
-            self.active.discard(m["id"])
+            with self.lock:
+                for k in list(run.down):
+                    self._release(k)
+                run.down.clear()
+                self.runs.discard(run)
+                self.active.discard(m["id"])
+
+    def _play(self, run, m, test_mode):
+        if m["type"] == "conditional":
+            dz = self.store.data["settings"].get("stick_deadzone", 0.35)
+            side = "left" if self.inputs.stick_x < -dz else "right"
+            target = self.store.get(m.get(side))
+            self.log(f"{m['name']}: stick {self.inputs.stick_x:+.2f} → {side}")
+            if target:
+                self._run_stage(run, target, target.get("stage1", []), False, test_mode)
+            return
+        self.log(f"Running {m['name']}")
+        if not self._run_stage(run, m, m.get("stage1", []), m.get("stage1_repeat_while_held"), test_mode):
+            return
+        if m["type"] != "staged" or not m.get("stage2"):
+            return
+        go = self._held(m, test_mode) or test_mode
+        if not go:
+            window = self.store.data["settings"].get("stage2_window_ms", 100)
+            end = time.perf_counter() + window / 1000
+            while time.perf_counter() < end:
+                if self._held(m, False):
+                    go = True
+                    break
+                run.clock.restart()
+                if not run.clock.wait(1):
+                    return
+            run.clock.restart()      # the player decides when stage 2 starts
+        if go:
+            self._run_stage(run, m, m["stage2"], m.get("stage2_repeat_while_held"), test_mode)
 
 
 # ---------------------------------------------------------------- analysis helpers
@@ -706,40 +850,120 @@ def timing_check(data, m, budget_ms=5000):
     steps = list(m.get("stage1") or [])
     if m.get("type") == "staged":
         steps += list(m.get("stage2") or [])
-    planned, t = [], 0.0
+    plan, t = [], 0.0          # the wait before each input, in ms
+    gap = 0.0
+
+    def mark():
+        nonlocal gap
+        plan.append(gap)
+        gap = 0.0
     for s in steps:
         ty = s["type"]
-        if ty in ("press", "release", "text", "mouse_move", "scroll"):
-            planned.append(t)
+        if ty in ("press", "release", "mouse_move", "scroll"):
+            mark()
         elif ty == "tap":
-            planned.append(t)
+            mark()
+            gap += s.get("hold_ms", 10)
             t += s.get("hold_ms", 10)
-            planned.append(t)
+            mark()
+        elif ty == "text":
+            for _ in text_units(s.get("text", "")):
+                mark()
+                gap += 4
+                t += 4
         elif ty in ("delay", "delay_var"):
-            t += s["ms"] if ty == "delay" else dv.get(s["var"], s.get("default_ms", 0))
-    if not planned:
+            ms = s["ms"] if ty == "delay" else dv.get(s["var"], s.get("default_ms", 0))
+            gap += ms
+            t += ms
+    if not plan:
         return None
     runs = max(3, min(30, int(budget_ms / max(t, 1))))
     errors = []
-    for _ in range(runs):
-        t0 = time.perf_counter()
-        actual = []
-        for s in steps:
-            ty = s["type"]
-            if ty in ("press", "release", "text", "mouse_move", "scroll"):
-                actual.append((time.perf_counter() - t0) * 1000)
-            elif ty == "tap":
-                actual.append((time.perf_counter() - t0) * 1000)
-                precise_sleep(s.get("hold_ms", 10))
-                actual.append((time.perf_counter() - t0) * 1000)
-            elif ty in ("delay", "delay_var"):
-                precise_sleep(s["ms"] if ty == "delay" else dv.get(s["var"], s.get("default_ms", 0)))
-        errors += [abs(a - p) for a, p in zip(actual, planned)]
-        time.sleep(0.02)
-    errors.sort()
-    return {"runs": runs, "inputs": len(errors), "avg": sum(errors) / len(errors),
-            "p99": errors[min(len(errors) - 1, int(len(errors) * 0.99))], "worst": errors[-1],
-            "within_1ms": sum(e <= 1.0 for e in errors) / len(errors), "length": t}
+    with precision.realtime_thread():
+        for _ in range(runs):
+            clock = precision.Clock()
+            for ms in plan:
+                clock.wait(ms)
+                at = precision.now_ns()
+                errors.append((at - clock.due) / 1e6)
+                clock.settle(at)
+            time.sleep(0.02)
+    res = precision.summarize(errors)
+    res.update(runs=runs, inputs=res["count"], length=t)
+    return res
+
+
+LOOPBACK_TAG = 0x0C10C4
+LOOPBACK_VK = 0x87        # F24: no keyboard has it, and the hook swallows it before any app sees it
+
+
+def loopback_check(count=100):
+    """Send F24 to ourselves and time how long each press takes to come back through a low-level keyboard hook.
+    Returns precision.Events (due = just before sending, sent = when Windows delivered it), or None if Windows
+    refused the hook or dropped the presses (for example while an administrator window is in front)."""
+    out, state = [], {}
+    LRESULT = ctypes.c_ssize_t
+    PROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wt.WPARAM, wt.LPARAM)
+
+    class KBDLL(ctypes.Structure):
+        _fields_ = [("vkCode", wt.DWORD), ("scanCode", wt.DWORD), ("flags", wt.DWORD), ("time", wt.DWORD),
+                    ("extra", ULONG_PTR)]
+    u = ctypes.WinDLL("user32", use_last_error=True)      # own copy: separate argtypes
+    u.SetWindowsHookExW.restype = wt.HANDLE
+    u.SetWindowsHookExW.argtypes = (ctypes.c_int, PROC, wt.HINSTANCE, wt.DWORD)
+    u.CallNextHookEx.restype = LRESULT
+    u.CallNextHookEx.argtypes = (wt.HANDLE, ctypes.c_int, wt.WPARAM, wt.LPARAM)
+    u.UnhookWindowsHookEx.argtypes = (wt.HANDLE,)
+    u.PostThreadMessageW.argtypes = (wt.DWORD, wt.UINT, wt.WPARAM, wt.LPARAM)
+    got, ready, info = threading.Event(), threading.Event(), {}
+
+    def hook(code, wp, lp):
+        if code == 0:
+            k = ctypes.cast(lp, ctypes.POINTER(KBDLL)).contents
+            if k.extra == LOOPBACK_TAG and k.vkCode == LOOPBACK_VK:
+                state["back"] = precision.now_ns()
+                got.set()
+                return 1
+        return u.CallNextHookEx(None, code, wp, lp)
+    proc = PROC(hook)
+
+    def listen():
+        info["tid"] = kernel32.GetCurrentThreadId()
+        msg = wt.MSG()
+        u.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)      # make sure this thread has a message queue
+        info["hook"] = u.SetWindowsHookExW(13, proc, None, 0)
+        ready.set()
+        if not info["hook"]:
+            return
+        with precision.realtime_thread():
+            while u.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                pass
+        u.UnhookWindowsHookEx(info["hook"])
+    th = threading.Thread(target=listen, daemon=True)
+    th.start()
+    ready.wait(2)
+    if not info.get("hook"):
+        return None
+    try:
+        with precision.realtime_thread():
+            for i in range(count * 2):
+                inp = INPUT()
+                inp.type = 1
+                inp.u.ki.wVk = LOOPBACK_VK
+                inp.u.ki.dwFlags = KEYEVENTF_KEYUP if i % 2 else 0
+                inp.u.ki.dwExtraInfo = LOOPBACK_TAG
+                got.clear()
+                t = precision.now_ns()
+                _send(inp)
+                done = precision.now_ns()
+                if not got.wait(0.25):
+                    return None
+                out.append(precision.Event("Delivery check", "F24 up" if i % 2 else "F24 down", t, state["back"], done))
+                time.sleep(0.004)
+    finally:
+        u.PostThreadMessageW(info["tid"], 0x12, 0, 0)         # WM_QUIT
+        th.join(1)
+    return out
 
 
 def short_taps(steps, dv, min_ms=TICK_MS):
