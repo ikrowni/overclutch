@@ -123,24 +123,6 @@ def mouse_move(x, y):
     _send(inp)
 
 
-def mouse_turn(dx, dy=0):
-    inp = INPUT()
-    inp.type = 0
-    inp.u.mi.dx, inp.u.mi.dy = int(dx), int(dy)
-    inp.u.mi.dwFlags = MOUSEEVENTF_MOVE
-    _send(inp)
-
-
-def media_key(what):
-    """Work the music keys: "media" (play or pause) or "mute"."""
-    for up in (0, KEYEVENTF_KEYUP):
-        inp = INPUT()
-        inp.type = 1
-        inp.u.ki.wVk = {"media": 0xB3, "mute": 0xAD}[what]
-        inp.u.ki.dwFlags = up | KEYEVENTF_EXTENDEDKEY
-        _send(inp)
-
-
 _gdi = ctypes.WinDLL("gdi32")
 _u2 = ctypes.WinDLL("user32")          # own copy: argtypes here don't affect anything else
 _gdi.GetPixel.argtypes, _gdi.GetPixel.restype = (wt.HDC, ctypes.c_int, ctypes.c_int), wt.DWORD
@@ -663,7 +645,6 @@ class Executor:
         self._seq = {}           # where each macro is in "one action per press" mode: id -> (index, time)
         self._up = {}            # when each button was last let go (for debounce)
         self.sticks = StickKeys(self)
-        self.flick = FlickStick(self)
         self.rules = {}          # program (lower case) -> risk level, from the game rules file
         self._pixel_at = 0.0
         inputs.on_press.append(self._on_press)
@@ -871,7 +852,6 @@ class Executor:
             self._stops += 1
             self.latched.clear()
             self.sticks.halt()
-            self.flick.halt()
             return self._halt([r for r in self.runs if not r.stop.is_set()])
 
     def stop_macro(self, mid):
@@ -1297,61 +1277,6 @@ class StickKeys:
             else:
                 self.muted = False
                 self.state.clear()
-                time.sleep(0.05)
-
-
-class FlickStick:
-    """Turns the camera with the right stick, in games that ask for it."""
-
-    def __init__(self, ex):
-        self.ex, self.state, self.muted, self._thread = ex, logic.Flick(), False, None
-
-    def wanted(self):
-        ex = self.ex
-        if not ex.enabled or ex.suspended or ex.capturing or not ex._mod("flick"):
-            return None
-        if ex.rules.get((ex.inputs.fg_exe or "").lower()) == "banned":
-            return None
-        act = active_now(ex.store.data, ex.inputs)
-        ps = [p for p in ex.store.data.get("profiles", []) if p["id"] in act and scope_rank(p) and
-              (p.get("flick") or {}).get("on")]
-        return max(ps, key=scope_rank)["flick"] if ps else None
-
-    def start(self):
-        if self._thread is None:
-            self._thread = threading.Thread(target=self._run, daemon=True)
-            self._thread.start()
-
-    def tick(self, cfg, t_ms):
-        i = self.ex.inputs
-        with self.ex.lock:
-            if self.muted:        # after a stop: wait until the stick is let go
-                self.muted = i.rx * i.rx + i.ry * i.ry > 0.04
-                return
-            n = self.state.tick(i.rx, i.ry, t_ms, cfg)
-            if n:
-                mouse_turn(n)
-
-    def halt(self):
-        with self.ex.lock:
-            i = self.ex.inputs
-            self.state = logic.Flick()
-            self.muted = getattr(i, "rx", 0) ** 2 + getattr(i, "ry", 0) ** 2 > 0.04
-
-    def _run(self):
-        nxt, cfg = 0.0, None
-        while True:
-            now = time.perf_counter()
-            if now >= nxt:
-                new = self.wanted()
-                if new and not cfg:
-                    self.halt()       # never turn because the stick was already out when the game came up
-                nxt, cfg = now + 0.05, new
-            if cfg and self.ex.enabled and not self.ex.suspended and not self.ex.capturing:
-                self.tick(cfg, now * 1000)
-                time.sleep(0.004)
-            else:
-                cfg = None
                 time.sleep(0.05)
 
 

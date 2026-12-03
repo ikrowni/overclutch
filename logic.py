@@ -489,38 +489,3 @@ def stick_keys(cfg, x, y, t_ms, state):
         if duty >= 1 or (duty >= 0.1 and phase < duty):
             out.add(c[pos] if v > 0 else c[neg])
     return out
-
-
-# ---------------------------------------------------------------- flick stick
-FLICK_DEFAULTS = {"on": False, "counts": 4000, "flick_ms": 100, "edge": 0.9}
-
-
-class Flick:
-    """Stick to mouse turning: pushing the stick out turns that way, rolling it around keeps turning. Only the player's
-    own stick movement decides anything."""
-
-    def __init__(self):
-        self.active, self.last, self.todo, self.t0, self.done, self.rest = False, 0.0, 0.0, 0.0, 0.0, 0.0
-
-    def tick(self, x, y, t_ms, cfg):
-        """Whole mouse counts to move right (left when negative)."""
-        c = {**FLICK_DEFAULTS, **cfg}
-        mag, ang, deg = math.hypot(x, y), math.degrees(math.atan2(x, y)), 0.0
-        if not self.active and mag >= c["edge"]:
-            self.active, self.todo, self.t0, self.done = True, ang, t_ms, 0.0
-        elif self.active and mag < c["edge"] * 0.8:
-            self.active = False
-        elif self.active:
-            deg += (ang - self.last + 180) % 360 - 180
-        self.last = ang
-        if self.todo:
-            f = min(1.0, (t_ms - self.t0) / max(1, c["flick_ms"]))
-            now = self.todo * (1 - (1 - f) ** 2)
-            deg += now - self.done
-            self.done = now
-            if f >= 1:
-                self.todo = 0.0
-        want = deg / 360 * c["counts"] + self.rest
-        n = round(want)
-        self.rest = want - n
-        return n

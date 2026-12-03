@@ -31,7 +31,7 @@ from tkinter import filedialog
 import engine
 import precision
 import logic
-import pages2, pages3, pages4, gif, install
+import pages2, pages3, pages4, pages5, gif, install
 import registry
 import tray as traymod
 import updater
@@ -42,7 +42,7 @@ from widgets import (BG, SIDEBAR, CARD, CARD_HI, FIELD, LINE, LINE_HI, TEXT, MUT
                      TICK_MS, rrect, grad_rrect, key_color, hotkey_text, pretty_var, VAR_ORDER, bg_of, mix)
 
 APP_NAME = "Overclutch"
-APP_VERSION = "3.1"
+APP_VERSION = "3.2"
 HERE = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))  # bundled files when frozen
 DATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA", HERE), APP_NAME)
 OLD_DATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA", HERE), "GMA Rebuild")   # before the rename
@@ -116,8 +116,12 @@ def migrate(d):
         s["panic_key"] = default_panic_key(d)
     for k in ("shortcuts", "window_layouts"):          # features that were removed
         d.pop(k, None)
-    for k in ("hotstrings", "clip_history", "blocked_apps", "show_desktop"):
+    for k in ("hotstrings", "clip_history", "blocked_apps", "show_desktop", "event_rules", "event_token"):
         s.pop(k, None)
+    for p in d["profiles"]:
+        p.pop("flick", None)
+    for k in ("flick", "events"):
+        (s.get("mods") or {}).pop(k, None)
     for m in d["macros"]:
         for sk in ("stage1", "stage2", "hold_steps", "release_steps"):
             if m.get(sk):
@@ -199,7 +203,7 @@ def tk_key_name(e):
     return k if k in engine.KEYS else None
 
 
-class App(pages4.GamePages, pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
+class App(pages5.TrainerPages, pages4.GamePages, pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
     def __init__(self, start_hidden=False):
         super().__init__()
         W.S = self.winfo_fpixels("1i") / 96.0
@@ -391,6 +395,7 @@ class App(pages4.GamePages, pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
     def go(self, view, **kw):
         if self.rec:
             return
+        self._tr_stop()
         if view != "practice":
             self._prac_stop(False)
         self.store.save()
@@ -1922,10 +1927,6 @@ class App(pages4.GamePages, pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
             if p.get("kind") != "app" or on:
                 Btn(act_row, "Stick to keys" + (" (on)" if on else ""), None, lambda p=p: self._stick_setup(p),
                     "ghost", small=True).pack(side="left", padx=(px(6), 0))
-            flick = (p.get("flick") or {}).get("on")
-            if self.mod("flick") and (flick or p.get("kind") != "app" and logic.scope_rank(p)):
-                Btn(act_row, "Flick stick" + (" (on)" if flick else ""), None, lambda p=p: self._flick_setup(p),
-                    "ghost", small=True).pack(side="left", padx=(px(6), 0))
             Btn(act_row, "View macros", None, lambda p=p: (setattr(self, "profile_filter", p["id"]),
                                                            self.go("macros")), "ghost", small=True).pack(
                 side="left", padx=px(6))
@@ -3132,7 +3133,6 @@ class App(pages4.GamePages, pages3.Phase3Pages, pages2.Phase2Pages, tk.Tk):
             return
         self._quitting = True
         self.phase2_stop()
-        self.phase3_stop()
         self.executor.stop_all()
         self.store.save()
         try:

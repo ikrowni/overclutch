@@ -32,7 +32,8 @@ Windows may warn the first time ("Windows protected your PC") because the .exe i
 - **Administrator-window warning.** Windows silently drops input sent to apps with higher rights; Overclutch says so.
 - **Timing check.** Plays a macro without pressing anything and shows how closely each input lands on time.
 - **Undo/redo** in the editor (Ctrl+Z / Ctrl+Y).
-- **Practice.** Play a macro's inputs yourself and get a score (controller or keyboard), the timing of every press and one tip. Sends nothing.
+- **Macro trainer.** Learn to do a macro by hand, step by step: hear it, follow along slowly, speed up, then play it from memory. With sound, rumble and a score after each try. Sends nothing.
+- **Free practice.** Play any move or your own recording and see the timing of every press.
 - **Flows.** Build a macro from blocks: play other macros, wait for a button, if / otherwise, repeat, count.
 - **Preview GIFs.** Add a GIF to a macro to show what it does. It travels with the macro when you share it.
 - **Organized by game.** Pick a game in the sidebar and everything shows only that game. Macros can be put in groups.
@@ -43,8 +44,6 @@ Windows may warn the first time ("Windows protected your PC") because the .exe i
 - **Extras, all off until you switch them on:**
   - Lua scripts that can press keys and read buttons, but can't touch files, the internet or other programs
   - Screen color checks in flows, for desktop apps only
-  - Flick stick: turn the camera with the right stick
-  - Game events from Rocket League and Counter-Strike 2's official feeds, to pause music or play a sound
   - Describe a macro and get a draft from an AI on your own PC ([Ollama](https://ollama.com))
 - **Export to AutoHotkey v2.**
 - **Macro packs.** Install ready-made macros from the [`packs`](packs) folder of this repo, right from the app.

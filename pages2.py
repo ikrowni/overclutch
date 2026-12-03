@@ -118,6 +118,7 @@ class Phase2Pages:
         self._risk_seen = set()
         self.prac = {"src": None, "on": False, "rec": False, "att": None, "res": None, "note": "", "bpm": 0}
         self.prac_ui = None
+        self.init_trainer()
         self.server = None
         try:                  # left over from a feature that was removed
             os.remove(os.path.join(self._data_dir(), "clipboard.bin"))
@@ -130,6 +131,7 @@ class Phase2Pages:
         self._prac_tick()
 
     def phase2_stop(self):
+        self._tr_stop()
         self._prac_stop(False)
         self._api(False, quiet=True)
 
@@ -166,7 +168,7 @@ class Phase2Pages:
             return self._prac_pad_map(notes, default)
         return {k: mine.get(k) or default.get(k, k) for k in coach.lanes(notes)}
 
-    def page_practice(self):
+    def page_free(self):
         sc, body = self.new_scroll()
         pd, pr = self._prac_data(), self.prac
         src = self._prac_sources()
@@ -180,6 +182,7 @@ class Phase2Pages:
         go.pack(side="right", anchor="s")
         if not pr["on"]:
             Btn(head, "Record my own", None, lambda: self._prac_start(rec=True)).pack(side="right", anchor="s", padx=px(8))
+        self._prac_tabs(body, True)
         row = tk.Frame(body, bg=BG)
         row.pack(fill="x", pady=(0, px(12)))
         if not ids:
@@ -207,18 +210,20 @@ class Phase2Pages:
         out.pack(fill="x")
         self.prac_ui = {"status": status, "out": out}
         self._prac_draw()
-        notes, default = self._prac_ref()
+        self._prac_buttons(body, self._prac_map(*self._prac_ref()))
+
+    def _prac_buttons(self, body, mp):
         label(body, "Your buttons", F["caps"], MUTED).pack(anchor="w", pady=(px(18), px(8)))
         box = tk.Frame(body, bg=CARD, highlightthickness=1, highlightbackground=LINE)
         box.pack(fill="x")
         opts = input_options()
-        for k, v in self._prac_map(notes, default).items():
+        for k, v in mp.items():
             r = tk.Frame(box, bg=CARD)
             r.pack(fill="x", padx=px(14), pady=px(6))
             label(r, input_name(k), F["semi"], width=24, anchor="w").pack(side="left")
             Dropdown(r, v, opts, lambda val, k=k: (self._prac_button(k, val), self.refresh()), width=240, small=True,
                      label_fn=lambda x: input_name(x) if x else "Not set").pack(side="left")
-            Btn(r, "Press to set", None, lambda k=k: self._prac_stop(False) or self.capture_combo(
+            Btn(r, "Press to set", None, lambda k=k: self._prac_stop(False) or self._tr_stop() or self.capture_combo(
                 f"Button for {input_name(k)}", "Press it on your controller or keyboard.",
                 lambda got, k=k: (self._prac_button(k, got[0]), self.go("practice")), max_keys=1), "ghost",
                 small=True).pack(side="left", padx=px(8))
@@ -283,7 +288,7 @@ class Phase2Pages:
 
     def _prac_tick(self):
         pr = self.prac
-        if not pr["on"]:
+        if not pr["on"] or self.tr_stage:
             return
         notes, default = self._prac_ref()
         back = {}

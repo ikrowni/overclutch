@@ -77,9 +77,10 @@ def _pairs(ref, got, shift):
     return out
 
 
-def score(ref, got, tol):
+def score(ref, got, tol, rel=1.0, free=(), tap_max=0.0):
     """Grade an attempt. Times are measured from the best overall alignment, so reacting late doesn't count, only
-    the rhythm does. Returns a dict, or None when there's nothing to grade."""
+    the rhythm does. rel = how much looser letting go may be; free = notes where only the press counts, if it is
+    no longer than tap_max. Returns a dict, or None when there's nothing to grade."""
     if not ref or not got:
         return None
     best = None
@@ -102,9 +103,11 @@ def score(ref, got, tol):
             continue
         _, gp, gr = got[by[k]]
         dp, dr = gp - shift - p, gr - shift - r
-        errs += [dp, dr]
-        good += (abs(dp) <= tol) + (abs(dr) <= tol)
-        worst = max(abs(dp), abs(dr))
+        if k in free:
+            dr = max(0.0, gr - gp - tap_max)
+        errs += [dp] if k in free else [dp, dr]
+        good += (abs(dp) <= tol) + (abs(dr) <= tol * rel)
+        worst = max(abs(dp), abs(dr) / rel)
         notes.append({"lane": lane, "press": p, "release": r, "hit": (gp - shift, gr - shift), "dp": dp, "dr": dr,
                       "grade": "good" if worst <= tol else "close" if worst <= 2 * tol else "off"})
     used = set(by.values())
