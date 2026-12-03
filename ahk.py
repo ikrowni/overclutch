@@ -1,4 +1,5 @@
 """One-way export of a macro to an AutoHotkey v2 script."""
+import re
 import logic
 
 NAMES = {"esc": "Escape", "enter": "Enter", "space": "Space", "tab": "Tab", "backspace": "Backspace", "capslock": "CapsLock",
@@ -11,6 +12,9 @@ MODS = {"ctrl": "^", "shift": "+", "alt": "!", "win": "#"}
 
 
 def key(k):
+    # a macro file can hold any text as a key name, and it must never become script code
+    if not isinstance(k, str) or not (k in NAMES or re.fullmatch(r"[a-z0-9_]{1,20}|[!-~]", k)):
+        raise ValueError(f"This macro has a key Overclutch doesn't know: {str(k)[:20]!r}")
     if k in NAMES:
         return NAMES[k]
     if k.startswith("num") and k[3:].isdigit():
@@ -19,7 +23,7 @@ def key(k):
 
 
 def quote(t):
-    t = t.replace("`", "``").replace('"', '`"').replace("\r", "").replace("\n", "`n").replace("\t", "`t")
+    t = str(t).replace("`", "``").replace('"', '`"').replace("\r", "").replace("\n", "`n").replace("\t", "`t")
     return f'"{t}"'
 
 
@@ -54,21 +58,28 @@ def lines(steps, dv, mp, pad="    "):
         elif t == "text":
             out.append("SendText " + quote(s.get("text", "")))
         elif t == "mouse_move":
-            out.append(f"MouseMove {s.get('x', 0)}, {s.get('y', 0)}, 0")
+            out.append(f"MouseMove {int(s.get('x', 0))}, {int(s.get('y', 0))}, 0")
         elif t == "scroll":
-            n = s.get("clicks", 1)
+            n = int(s.get("clicks", 1))
             out.append("Send " + quote("{%s %d}" % ("WheelUp" if n > 0 else "WheelDown", abs(n))))
         elif t == "open_url":
             out.append("Run " + quote(s.get("url", "")))
         elif t == "launch":
             out.append("Run " + quote(s.get("path", "")))
         else:
-            out.append(f"; not exported: {t}")
+            out.append("; a step was not exported")
     return [pad + x for x in out]
 
 
 def export(m, data):
-    """(script, notes). Raises ValueError for macro types that have no AutoHotkey form here."""
+    """(script, notes). Raises ValueError for macro types that have no AutoHotkey form here, and for damaged macros."""
+    try:
+        return _export(m, data)
+    except (TypeError, KeyError, AttributeError, OverflowError):
+        raise ValueError("This macro is damaged and can't be exported")
+
+
+def _export(m, data):
     mode = logic.mode_of(m)
     if mode in ("conditional", "flow", "script"):
         raise ValueError("Flows, scripts and stick pickers can't be exported to AutoHotkey")

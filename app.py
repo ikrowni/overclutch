@@ -42,7 +42,7 @@ from widgets import (BG, SIDEBAR, CARD, CARD_HI, FIELD, LINE, LINE_HI, TEXT, MUT
                      TICK_MS, rrect, grad_rrect, key_color, hotkey_text, pretty_var, VAR_ORDER, bg_of, mix)
 
 APP_NAME = "Overclutch"
-APP_VERSION = "3.0"
+APP_VERSION = "3.0.1"
 HERE = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))  # bundled files when frozen
 DATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA", HERE), APP_NAME)
 OLD_DATA_DIR = os.path.join(os.environ.get("LOCALAPPDATA", HERE), "GMA Rebuild")   # before the rename
