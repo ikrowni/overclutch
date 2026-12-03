@@ -489,72 +489,8 @@
       "humanize": false
     },
     {
-      "id": "wall_dash_right",
-      "name": "Wall Dash Right",
-      "enabled": false,
-      "hotkey": [],
-      "type": "simple",
-      "stage1": [
-        {
-          "type": "press",
-          "key": "jump"
-        },
-        {
-          "type": "release",
-          "key": "jump"
-        },
-        {
-          "type": "press",
-          "key": "air_steer_right"
-        },
-        {
-          "type": "press",
-          "key": "move_forward"
-        },
-        {
-          "type": "delay",
-          "ms": 1
-        },
-        {
-          "type": "press",
-          "key": "jump"
-        },
-        {
-          "type": "delay",
-          "ms": 15
-        },
-        {
-          "type": "release",
-          "key": "jump"
-        },
-        {
-          "type": "delay",
-          "ms": 0
-        },
-        {
-          "type": "release",
-          "key": "move_forward"
-        },
-        {
-          "type": "delay",
-          "ms": 0
-        },
-        {
-          "type": "release",
-          "key": "air_steer_right"
-        },
-        {
-          "type": "delay_var",
-          "var": "repeat_delay_ms",
-          "default_ms": 100
-        }
-      ],
-      "stage1_repeat_while_held": true,
-      "humanize": false
-    },
-    {
       "id": "wall_dash_right_tight",
-      "name": "Wall Dash Right (Tight)",
+      "name": "Wall Dash Right",
       "type": "simple",
       "enabled": false,
       "hotkey": [],
@@ -621,77 +557,13 @@
       ]
     },
     {
-      "id": "wall_dash_left",
+      "id": "wall_dash_left_tight",
       "name": "Wall Dash Left",
+      "type": "simple",
       "enabled": true,
       "hotkey": [
         "gamepad_dpad_left"
       ],
-      "type": "simple",
-      "stage1": [
-        {
-          "type": "press",
-          "key": "jump"
-        },
-        {
-          "type": "release",
-          "key": "jump"
-        },
-        {
-          "type": "press",
-          "key": "air_steer_left"
-        },
-        {
-          "type": "press",
-          "key": "move_forward"
-        },
-        {
-          "type": "delay",
-          "ms": 1
-        },
-        {
-          "type": "press",
-          "key": "jump"
-        },
-        {
-          "type": "delay",
-          "ms": 15
-        },
-        {
-          "type": "release",
-          "key": "jump"
-        },
-        {
-          "type": "delay",
-          "ms": 0
-        },
-        {
-          "type": "release",
-          "key": "move_forward"
-        },
-        {
-          "type": "delay",
-          "ms": 0
-        },
-        {
-          "type": "release",
-          "key": "air_steer_left"
-        },
-        {
-          "type": "delay_var",
-          "var": "repeat_delay_ms",
-          "default_ms": 100
-        }
-      ],
-      "stage1_repeat_while_held": true,
-      "humanize": false
-    },
-    {
-      "id": "wall_dash_left_tight",
-      "name": "Wall Dash Left (Tight)",
-      "type": "simple",
-      "enabled": false,
-      "hotkey": [],
       "humanize": false,
       "stage1_repeat_while_held": true,
       "stage1": [
@@ -1499,110 +1371,6 @@
       "type": "conditional",
       "left": "stall (left)",
       "right": "stall (right)",
-      "humanize": false
-    },
-    {
-      "id": "OLD - wall_dash_right",
-      "name": "OLD - Wall Dash Right",
-      "enabled": false,
-      "hotkey": [],
-      "type": "simple",
-      "stage1": [
-        {
-          "type": "press",
-          "key": "jump"
-        },
-        {
-          "type": "press",
-          "key": "air_steer_right"
-        },
-        {
-          "type": "press",
-          "key": "move_forward"
-        },
-        {
-          "type": "delay",
-          "ms": 15
-        },
-        {
-          "type": "release",
-          "key": "jump"
-        },
-        {
-          "type": "release",
-          "key": "move_forward"
-        },
-        {
-          "type": "release",
-          "key": "air_steer_right"
-        },
-        {
-          "type": "press",
-          "key": "jump"
-        },
-        {
-          "type": "release",
-          "key": "jump"
-        },
-        {
-          "type": "delay_var",
-          "var": "repeat_delay_ms",
-          "default_ms": 100
-        }
-      ],
-      "stage1_repeat_while_held": true,
-      "humanize": false
-    },
-    {
-      "id": "OLD - wall_dash_left",
-      "name": "OLD - Wall Dash Left",
-      "enabled": false,
-      "hotkey": [],
-      "type": "simple",
-      "stage1": [
-        {
-          "type": "press",
-          "key": "jump"
-        },
-        {
-          "type": "press",
-          "key": "air_steer_left"
-        },
-        {
-          "type": "press",
-          "key": "move_forward"
-        },
-        {
-          "type": "delay",
-          "ms": 15
-        },
-        {
-          "type": "release",
-          "key": "jump"
-        },
-        {
-          "type": "release",
-          "key": "move_forward"
-        },
-        {
-          "type": "release",
-          "key": "air_steer_left"
-        },
-        {
-          "type": "press",
-          "key": "jump"
-        },
-        {
-          "type": "release",
-          "key": "jump"
-        },
-        {
-          "type": "delay_var",
-          "var": "repeat_delay_ms",
-          "default_ms": 100
-        }
-      ],
-      "stage1_repeat_while_held": true,
       "humanize": false
     },
     {

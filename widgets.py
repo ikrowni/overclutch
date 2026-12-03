@@ -438,6 +438,87 @@ class Dropdown(tk.Canvas):
         self.create_text(w - px(14), self.h / 2 + 1, text=ICONS["chevron"], fill=DIM, font=F["iconsm"])
 
 
+MORE, LIST_VIEW, GRID_VIEW, INFO = "", "", "", ""
+
+
+def popup_menu(anchor, items, align_right=False):
+    """Dark menu under `anchor`. items = [(label, command)] with (None, None) as a separator; a label starting
+    with '!' is drawn as a destructive action."""
+    m = tk.Menu(anchor, tearoff=0, bg=CARD_HI, fg=TEXT, activebackground=ACCENT, activeforeground=ON_ACCENT,
+                bd=0, relief="flat", font=F["body"])
+    for lab, cmd in items:
+        if lab is None:
+            m.add_separator()
+        elif lab.startswith("!"):
+            m.add_command(label="   " + lab[1:] + "   ", command=cmd, foreground=DANGER)
+        else:
+            m.add_command(label="   " + lab + "   ", command=cmd)
+    m.update_idletasks()
+    x = anchor.winfo_rootx() + (anchor.winfo_width() - m.winfo_reqwidth() if align_right else 0)
+    m.tk_popup(x, anchor.winfo_rooty() + anchor.winfo_height() + px(4))
+
+
+class Tooltip:
+    """Small dark tip that fades in next to a widget while the mouse rests on it."""
+
+    def __init__(self, widget, text, delay=350):
+        self.widget, self.text, self.delay = widget, text, delay
+        self.tip = self.job = None
+        widget.bind("<Enter>", self._enter, add="+")
+        widget.bind("<Leave>", self._leave, add="+")
+        widget.bind("<ButtonPress>", self._leave, add="+")
+
+    def _enter(self, e=None):
+        self._cancel()
+        self.job = self.widget.after(self.delay, self._show)
+
+    def _leave(self, e=None):
+        self._cancel()
+        if self.tip is not None:
+            self.tip.destroy()
+            self.tip = None
+
+    def _cancel(self):
+        if self.job:
+            self.widget.after_cancel(self.job)
+            self.job = None
+
+    def _show(self):
+        if not self.widget.winfo_exists():
+            return
+        t = self.tip = tk.Toplevel(self.widget, bg=LINE_HI)
+        t.overrideredirect(True)
+        t.attributes("-topmost", True)
+        t.attributes("-alpha", 0.0)
+        tk.Label(t, text=self.text, font=F["small"], fg=TEXT, bg=CARD_HI, justify="left", wraplength=px(340),
+                 padx=px(10), pady=px(7)).pack(padx=1, pady=1)
+        t.update_idletasks()
+        x = self.widget.winfo_rootx()
+        y = self.widget.winfo_rooty() + self.widget.winfo_height() + px(6)
+        sw = self.widget.winfo_screenwidth()
+        t.geometry(f"+{min(x, sw - t.winfo_reqwidth() - px(8))}+{y}")
+
+        def fade(a):
+            if self.tip is t and t.winfo_exists():
+                t.attributes("-alpha", min(a, 0.97))
+                if a < 0.97:
+                    t.after(16, fade, a + 0.2)
+        fade(0.2)
+
+
+def tween(widget, steps, frame, done=None, ms=16):
+    """Run frame(t) for t in (0, 1] over `steps` animation frames."""
+    def step(i):
+        if not widget.winfo_exists():
+            return
+        frame(i / steps)
+        if i < steps:
+            widget.after(ms, step, i + 1)
+        elif done:
+            done()
+    step(1)
+
+
 def entry(parent, value, width=8, on_commit=None, font=None, justify="right"):
     e = tk.Entry(parent, width=width, bg=FIELD, fg=TEXT, insertbackground=TEXT, relief="flat", bd=0,
                  font=font or F["body"], highlightthickness=1, highlightbackground=LINE, highlightcolor=ACCENT,

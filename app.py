@@ -35,7 +35,7 @@ import widgets as W
 from widgets import (BG, SIDEBAR, CARD, CARD_HI, FIELD, LINE, LINE_HI, TEXT, MUTED, DIM, VIOLET, VIOLET_SOFT,
                      VIOLET_LINE, OK, WARN, DANGER, F, ICONS, px, pretty, label, entry, Box, Btn, Toggle, Slider,
                      Dropdown, Badges, HotkeyChip, ControllerView, MiniTimeline, PianoRoll, Scroll, compute_bars,
-                     TICK_MS, rrect, grad_rrect, key_color, hotkey_text, pretty_var, VAR_ORDER, bg_of)
+                     TICK_MS, rrect, grad_rrect, key_color, hotkey_text, pretty_var, VAR_ORDER, bg_of, mix)
 
 APP_NAME = "Overclutch"
 APP_VERSION = "1.7"
@@ -96,7 +96,8 @@ def migrate(d):
     for k, v in (("close_to_tray", True), ("sound_cues", True), ("record_hotkey", ["ctrl", "shift", "r"]),
                  ("master_toggle_key", "f8"), ("stage2_window_ms", 100), ("humanize_variance_percent", 8),
                  ("stick_deadzone", 0.35), ("tray_hint_shown", False), ("modifier_key", None),
-                 ("hold_threshold_ms", 200), ("check_updates", True), ("rumble", True)):
+                 ("hold_threshold_ms", 200), ("check_updates", True), ("rumble", True),
+                 ("macro_view", "list")):
         s.setdefault(k, v)
     s["listening"] = True
     return d
@@ -297,8 +298,7 @@ class App(tk.Tk):
 
         self.nav = {}
         for key, text, icon in (("macros", "Macros", "macros"), ("profiles", "Games & Apps", "game"),
-                                ("keys", "Key Bindings", "keys"), ("timing", "Timing", "timing"),
-                                ("activity", "Activity", "activity"), ("settings", "Settings", "settings")):
+                                ("timing", "Timing", "timing"), ("settings", "Settings", "settings")):
             n = NavItem(s, text, ICONS[icon], lambda k=key: self.go(k))
             n.pack(fill="x", pady=1)
             self.nav[key] = n
@@ -307,26 +307,25 @@ class App(tk.Tk):
         foot.pack(side="bottom", fill="x")
         self.update_slot = tk.Frame(foot, bg=SIDEBAR)    # "update available" card appears here
         self.update_slot.pack(fill="x")
-        pad = Box(foot, fill=CARD, radius=16, pad=14)
-        pad.pack(fill="x", pady=(0, px(10)))
-        ph = tk.Frame(pad.inner, bg=CARD)
-        ph.pack(fill="x")
-        self.pad_dot = tk.Canvas(ph, width=px(10), height=px(10), bg=CARD, highlightthickness=0)
+        st = Box(foot, fill=CARD, radius=6, pad=14)
+        st.pack(fill="x")
+        r1 = tk.Frame(st.inner, bg=CARD)
+        r1.pack(fill="x")
+        self.pad_dot = tk.Canvas(r1, width=px(10), height=px(10), bg=CARD, highlightthickness=0)
+        self.pad_oval = self.pad_dot.create_oval(1, 1, px(9), px(9), fill=DIM, outline="")
         self.pad_dot.pack(side="left")
-        self.pad_text = label(ph, "Looking for controller…", F["smallsemi"], MUTED)
+        self.pad_text = label(r1, "Looking for controller…", F["smallsemi"], MUTED)
         self.pad_text.pack(side="left", padx=px(8))
-        self.side_pad = ControllerView(pad.inner, width=px(196))
-        self.side_pad.pack(pady=(px(10), px(4)))
-        self.live_pads.append(self.side_pad)
-        pr = tk.Frame(pad.inner, bg=CARD)
-        pr.pack(fill="x", pady=(px(6), 0))
-        label(pr, ICONS["game"], F["iconsm"], DIM).pack(side="left")
-        self.prof_text = label(pr, "", F["small"], MUTED, anchor="w")
+        self.press_text = label(r1, "", F["smallsemi"], CARD)     # flashes the last button you pressed
+        self.press_text.pack(side="right")
+        self._press_t, self._prev_held = 0.0, set()
+        r2 = tk.Frame(st.inner, bg=CARD)
+        r2.pack(fill="x", pady=(px(6), 0))
+        label(r2, ICONS["game"], F["iconsm"], DIM).pack(side="left", padx=(px(1), 0))
+        self.prof_text = label(r2, "", F["small"], MUTED, anchor="w")
         self.prof_text.pack(side="left", padx=px(8), fill="x", expand=True)
-
-        ms = Box(foot, fill=CARD, radius=16, pad=14)
-        ms.pack(fill="x")
-        mr = tk.Frame(ms.inner, bg=CARD)
+        tk.Frame(st.inner, bg=LINE, height=1).pack(fill="x", pady=px(12))
+        mr = tk.Frame(st.inner, bg=CARD)
         mr.pack(fill="x")
         mt = tk.Frame(mr, bg=CARD)
         mt.pack(side="left", fill="x", expand=True)
@@ -344,11 +343,11 @@ class App(tk.Tk):
         self.store.save()
         self.view = view
         for k, n in self.nav.items():
-            n.set_active(k == view or (view == "editor" and k == "macros"))
+            n.set_active(k == view or (view == "editor" and k == "macros") or (view == "keys" and k == "profiles"))
         for w in self.main.winfo_children():
             w.destroy()
         self.cards, self.live_chips, self.stick_meter, self.scroll = {}, [], None, None
-        self.live_pads = [self.side_pad]
+        self.live_pads = []
         self.log_box = None
         if view != "editor":
             self.editing = None
@@ -402,10 +401,11 @@ class App(tk.Tk):
         sc, body = self.new_scroll()
         head = self.header(body, "Macros", "")
         Btn(head, "New macro", ICONS["add"], self.new_macro, "primary").pack(side="right", anchor="s")
-        Btn(head, "Record", "", lambda: self.start_recording(), "secondary").pack(side="right", anchor="s",
-                                                                                     padx=(px(8), 0))
-        Btn(head, "Import", "", self.import_macros, "secondary").pack(side="right", anchor="s", padx=(px(8), 0))
-        Btn(head, "Packs", None, self.browse_packs, "ghost").pack(side="right", anchor="s", padx=(px(8), 0))
+        add = Btn(head, "Add  \u25be", None, None, "secondary")
+        add.command = lambda: W.popup_menu(add, [("Record a macro", lambda: self.start_recording()),
+                                                 ("Import a file…", self.import_macros),
+                                                 ("Browse packs…", self.browse_packs)], align_right=True)
+        add.pack(side="right", anchor="s", padx=(px(8), 0))
         sb = tk.Frame(head, bg=FIELD, highlightthickness=1, highlightbackground=LINE, highlightcolor=VIOLET)
         sb.pack(side="right", anchor="s", padx=px(10), ipady=px(6))
         label(sb, ICONS["search"], F["iconsm"], DIM).pack(side="left", padx=(px(12), px(6)))
@@ -415,30 +415,34 @@ class App(tk.Tk):
         se.bind("<KeyRelease>", lambda e: self._search(se.get()))
         self._update_sub()
 
-        pr = tk.Frame(body, bg=BG)
-        pr.pack(fill="x", pady=(0, px(10)))
-        self.prof_btns = {}
-        for pid, name in [("all", "All games & apps")] + [(p["id"], p["name"]) for p in self.profiles()]:
-            b = Btn(pr, name, ICONS["game"] if pid != "all" else None, variant="chip", small=True,
-                    active=self.profile_filter == pid, command=lambda pid=pid: self._pfilter(pid))
-            b.pack(side="left", padx=(0, px(6)))
-            self.prof_btns[pid] = b
-        chips = tk.Frame(body, bg=BG)
-        chips.pack(fill="x", pady=(0, px(6)))
+        fr = tk.Frame(body, bg=BG)
+        fr.pack(fill="x", pady=(0, px(4)))
+        Dropdown(fr, self.profile_filter, [("All games & apps", "all")] + [(p["name"], p["id"]) for p in self.profiles()],
+                 self._pfilter, width=170, small=True).pack(side="left", padx=(0, px(10)))
         self.chip_btns = {}
         for f in ("All", "Enabled", "2-Stage", "Repeat"):
-            b = Btn(chips, f, variant="chip", small=True, active=self.filter == f, command=lambda f=f: self._filter(f))
+            b = Btn(fr, f, variant="chip", small=True, active=self.filter == f, command=lambda f=f: self._filter(f))
             b.pack(side="left", padx=(0, px(6)))
             self.chip_btns[f] = b
+        mode = self.store.data["settings"].get("macro_view", "list")
+        for val, icon, tip in (("cards", W.GRID_VIEW, "Cards"), ("list", W.LIST_VIEW, "List")):
+            vb = Btn(fr, "", icon, lambda val=val: self._set_view(val), "ghost", small=True, active=mode == val)
+            vb.pack(side="right")
+            W.Tooltip(vb, tip + " view")
         conf = engine.hotkey_conflicts(self.store.data)
         if conf:
             self.tip(body, f"{len(conf)} enabled macros share a hotkey with another macro in the same game. Only one "
-                           f"should be enabled per button — look for the “Hotkey clash” badge.", DANGER).pack(
+                           f"should be enabled per button — look for \u201cHotkey clash\u201d.", DANGER).pack(
                 fill="x", pady=(px(10), 0))
         self.grid_area = tk.Frame(body, bg=BG)
         self.grid_area.pack(fill="both", expand=True)
         self.grid_area.bind("<Configure>", lambda e: self._reflow(e.width))
         self.render_cards()
+
+    def _set_view(self, mode):
+        self.store.data["settings"]["macro_view"] = mode
+        self.store.save()
+        self.go("macros")
 
     def _update_sub(self):
         ms = self.store.data["macros"]
@@ -457,8 +461,6 @@ class App(tk.Tk):
 
     def _pfilter(self, pid):
         self.profile_filter = pid
-        for k, b in self.prof_btns.items():
-            b.set(active=k == pid)
         self.render_cards()
 
     def _visible(self, m):
@@ -511,10 +513,18 @@ class App(tk.Tk):
             if cat not in groups:
                 continue
             sec = tk.Frame(self.grid_area, bg=BG)
-            sec.pack(fill="x", pady=(px(18), px(10)))
+            sec.pack(fill="x", pady=(px(18), px(8)))
             label(sec, cat, F["caps"], MUTED).pack(side="left")
             label(sec, f"  {len(groups[cat])}", F["caps"], "#4d5058").pack(side="left")
             tk.Frame(sec, bg=LINE, height=1).pack(side="left", fill="x", expand=True, padx=(px(12), 0))
+            if self.store.data["settings"].get("macro_view", "list") == "list":
+                box = tk.Frame(self.grid_area, bg=CARD, highlightthickness=1, highlightbackground=LINE)
+                box.pack(fill="x")
+                for n, m in enumerate(groups[cat]):
+                    if n:
+                        tk.Frame(box, bg=LINE, height=1).pack(fill="x")
+                    self.make_row(box, m)
+                continue
             g = tk.Frame(self.grid_area, bg=BG)
             g.pack(fill="x")
             cards = [self.make_card(g, m) for m in groups[cat]]
@@ -606,6 +616,67 @@ class App(tk.Tk):
         bind_rec(b)
         return b
 
+    def make_row(self, parent, m):
+        """One line per macro: name, what it is, hotkey, length and the on/off switch."""
+        row = tk.Frame(parent, bg=CARD, cursor="hand2")
+        row.pack(fill="x")
+        bar = tk.Frame(row, bg=CARD, width=px(3))
+        bar.pack(side="left", fill="y")
+        inner = tk.Frame(row, bg=CARD)
+        inner.pack(side="left", fill="x", expand=True, padx=(px(12), px(14)), pady=px(9))
+        tg = Toggle(inner, m.get("enabled"), lambda v, m=m: self.set_enabled(m, v, rerender=True))
+        tg.pack(side="right")
+        stat = None
+        if m["type"] != "conditional":
+            n, total = self._macro_stats(m)
+            stat = label(inner, fmt_ms(total), F["mono"], DIM, width=8, anchor="e")
+            stat.pack(side="right", padx=(0, px(18)))
+        chip = HotkeyChip(inner, self._shown_hotkey(m), "No hotkey")
+        chip.pack(side="right", padx=(0, px(18)))
+        self.live_chips.append(chip)
+        name = label(inner, m["name"], F["semi"], TEXT if m.get("enabled") else MUTED, anchor="w")
+        name.pack(side="left")
+        bd = self._badges(m, with_profile=self.profile_filter == "all" and m.get("profile") != "rocket_league")
+        widgets = [row, bar, inner, name, chip, tg] + ([stat] if stat else [])
+        if bd:
+            b = Badges(inner, bd)
+            b.pack(side="left", padx=(px(12), 0))
+            widgets.append(b)
+        self.cards[m["id"]] = {"box": row, "bar": bar, "kind": "row", "hover": False, "t": 0.0, "bg": widgets[2:],
+                               "rowbg": [row, inner, name, chip, tg] + widgets[6:]}
+
+        def open_(e, mid=m["id"]):
+            self.go("editor", mid=mid)
+
+        def bind_rec(w):
+            if w is tg:
+                return
+            w.bind("<Button-1>", open_)
+            w.bind("<Enter>", lambda e, mid=m["id"]: self._hover(mid), add="+")
+            w.bind("<Leave>", lambda e, mid=m["id"]: self._hover(mid), add="+")
+            for c in w.winfo_children():
+                bind_rec(c)
+        bind_rec(row)
+        tg.bind("<Enter>", lambda e, mid=m["id"]: self._hover(mid), add="+")
+        return row
+
+    def _animate_row(self, c, running):
+        """Hover fades the row in over a few frames; a running macro gets a pulsing accent edge."""
+        target = 1.0 if c["hover"] else 0.0
+        if c["t"] != target:
+            c["t"] = min(1.0, c["t"] + 0.34) if target > c["t"] else max(0.0, c["t"] - 0.34)
+            col = mix(CARD, "#1f2125", c["t"])
+            for w in c["rowbg"]:
+                try:
+                    w.configure(bg=col)
+                    if isinstance(w, (HotkeyChip, Badges)):
+                        w.draw() if hasattr(w, "draw") else None
+                except tk.TclError:
+                    pass
+        edge = W.grad_at((math.sin(time.time() * 5) + 1) / 2) if running else mix(CARD, "#1f2125", c["t"])
+        if c["bar"].cget("bg") != edge:
+            c["bar"].configure(bg=edge)
+
     def _hover(self, mid):
         self.after(1, lambda: self._hover_check(mid))
 
@@ -662,16 +733,21 @@ class App(tk.Tk):
         bar.pack(fill="x", pady=(0, px(14)))
         Btn(bar, "Macros", ICONS["back"], lambda: self.go("macros"), "ghost", small=True).pack(side="left")
         hist = self._hist[m["id"]]
-        Btn(bar, "", "\uE7A7", lambda: self.undo(), "ghost", small=True).pack(side="left", padx=(px(10), 0))
-        Btn(bar, "", "\uE7A6", lambda: self.undo(redo=True), "ghost", small=True).pack(side="left")
-        if hist["undo"] or hist["redo"]:
-            label(bar, "Ctrl+Z / Ctrl+Y", F["small"], DIM).pack(side="left", padx=px(6))
-        Btn(bar, "", ICONS["delete"], lambda: self.delete_macro(m), "danger").pack(side="right")
-        Btn(bar, "", ICONS["copy"], lambda: self.duplicate(m)).pack(side="right", padx=(px(8), 0))
-        Btn(bar, "Export", "", lambda: self.export_macro(m)).pack(side="right", padx=(px(8), 0))
+        ub =Btn(bar, "", "\uE7A7", lambda: self.undo(), "ghost", small=True)
+        ub.pack(side="left", padx=(px(10), 0))
+        W.Tooltip(ub, "Undo  (Ctrl+Z)" + ("" if hist["undo"] else " — nothing yet"))
+        rb = Btn(bar, "", "\uE7A6", lambda: self.undo(redo=True), "ghost", small=True)
+        rb.pack(side="left")
+        W.Tooltip(rb, "Redo  (Ctrl+Y)")
+        more = Btn(bar, "", W.MORE, None, "ghost")
+        more.command = lambda: W.popup_menu(more, [
+            ("Check timing", lambda: self.check_timing(m)), ("Export…", lambda: self.export_macro(m)),
+            ("Duplicate", lambda: self.duplicate(m)), (None, None), ("!Delete macro", lambda: self.delete_macro(m))],
+            align_right=True)
+        more.pack(side="right")
+        W.Tooltip(more, "More: check timing, export, duplicate, delete")
         if m["type"] != "conditional":
             Btn(bar, "Record steps", "", lambda: self.start_recording(m)).pack(side="right", padx=(px(8), 0))
-        Btn(bar, "Check timing", None, lambda: self.check_timing(m)).pack(side="right", padx=(px(8), 0))
         self.test_btn = Btn(bar, "Test in 3s", ICONS["play"], lambda: self.test(m), "primary", width=px(130))
         self.test_btn.pack(side="right", padx=(px(8), 0))
 
@@ -730,25 +806,23 @@ class App(tk.Tk):
         lr.pack(fill="x", pady=(px(10), 0))
         mod = self.store.data["settings"].get("modifier_key")
         alt = m.get("layer") == "mod"
-        for val, lab in (("base", "Normal"), ("mod", "Hold " + (hotkey_text(mod) if mod else "modifier"))):
-            Btn(lr, lab, variant="chip", small=True, active=(val == "mod") == alt,
-                command=lambda val=val: self._set_layer(m, val)).pack(side="left", padx=(0, px(6)))
-        if alt and not mod:
-            label(lr, "Pick a modifier button", F["small"], WARN).pack(side="left", padx=(px(4), 0))
-        tr = tk.Frame(r.master, bg=CARD)
-        tr.pack(fill="x", pady=(px(8), 0))
+        Dropdown(lr, "mod" if alt else "base",
+                 [("Normal layer", "base"), ("Hold " + (hotkey_text(mod) if mod else "modifier…"), "mod")],
+                 lambda v: self._set_layer(m, v), width=132, small=True).pack(side="left")
         cur = engine.trigger_of(m)
-        for val, lab in (("press", "On press"), ("tap", "On tap"), ("hold", "On hold")):
-            Btn(tr, lab, variant="chip", small=True, active=cur == val,
-                command=lambda val=val: self._set(m, "trigger", val, reload=True)).pack(side="left", padx=(0, px(6)))
+        Dropdown(lr, cur, [("On press", "press"), ("On tap", "tap"), ("On hold", "hold")],
+                 lambda v: self._set(m, "trigger", v, reload=True), width=104, small=True).pack(
+            side="left", padx=(px(6), 0))
         if cur != "press":
             ms = self.store.data["settings"].get("hold_threshold_ms", 200)
-            hint = label(r.master, (f"Runs when you let go within {ms} ms" if cur == "tap" else
-                                    f"Runs after holding for {ms} ms") + ". Pair it with an “on "
-                         f"{'hold' if cur == 'tap' else 'tap'}” macro on the same button.", F["small"], DIM,
-                         wraplength=px(200), justify="left", anchor="w")
-            hint.pack(fill="x", pady=(px(6), 0))
-            hint.bind("<Configure>", lambda e: hint.configure(wraplength=max(px(80), e.width - px(4))))
+            ic = label(lr, W.INFO, F["iconsm"], DIM, cursor="question_arrow")
+            ic.pack(side="left", padx=(px(8), 0))
+            W.Tooltip(ic, (f"Runs when you let go within {ms} ms" if cur == "tap" else
+                           f"Runs after you hold the button for {ms} ms") +
+                      f". Pair it with an \u201con {'hold' if cur == 'tap' else 'tap'}\u201d macro on the same "
+                      "button. The time is in Settings \u2192 Tap / hold time.")
+        if alt and not mod:
+            label(r.master, "Pick a modifier button in Settings", F["small"], WARN).pack(anchor="w", pady=(px(6), 0))
         r = prop(3, "Type")
         if m["type"] == "conditional":
             label(r, "Stick left / right", F["semi"]).pack(side="left")
@@ -950,15 +1024,18 @@ class App(tk.Tk):
                      action=lambda: self._fix_short(m, sk), action_text="Fix: hold for 1 tick").pack(
                 fill="x", pady=(0, px(12)))
 
-        info = label(i, "", F["small"], DIM, anchor="w")
-        default_info = "Hover a bar for exact timing  ·  faint vertical lines are game ticks (8.3 ms)  ·  " \
-                       "amber outline = shorter than one tick"
+        info_row = tk.Frame(i, bg=CARD)
+        info = label(info_row, "", F["small"], DIM, anchor="w")
+        legend = label(info_row, W.INFO, F["iconsm"], DIM, cursor="question_arrow")
+        W.Tooltip(legend, "Hover a bar for its exact timing. Faint vertical lines are game ticks (8.3 ms at 120 Hz); "
+                          "a highlighted outline marks a press shorter than one tick, which the game can miss.")
 
         def hov(msg):
-            info.configure(text=msg or default_info, fg=(WARN if msg and "⚠" in msg else MUTED) if msg else DIM)
+            info.configure(text=msg or "", fg=(WARN if msg and "⚠" in msg else MUTED))
         PianoRoll(i, steps, dv, mp, on_hover=hov).pack(fill="x")
-        info.pack(fill="x", pady=(px(8), px(14)))
-        hov(None)
+        info_row.pack(fill="x", pady=(px(6), px(12)))
+        legend.pack(side="right")
+        info.pack(side="left", fill="x", expand=True)
 
         sel = self.sel_step.get(sk)
         lst = tk.Frame(i, bg=CARD)
@@ -1501,6 +1578,8 @@ class App(tk.Tk):
     def page_keys(self):
         sc, body = self.new_scroll()
         p = self.store.profile(self.keys_profile) or self.profiles()[0]
+        Btn(body, "Games & Apps", ICONS["back"], lambda: self.go("profiles"), "ghost", small=True).pack(
+            anchor="w", pady=(0, px(10)))
         self.header(body, "Key Bindings", "Name game actions once, then use the names in macros. If you rebind a "
                                           "key in-game, change it here and every macro follows.")
         pr = tk.Frame(body, bg=BG)
@@ -1664,7 +1743,10 @@ class App(tk.Tk):
 
     def _clear_log(self):
         self.log_lines = []
-        self.go("activity")
+        if self.log_box is not None and self.log_box.winfo_exists():
+            self.log_box.configure(state="normal")
+            self.log_box.delete("1.0", "end")
+            self.log_box.configure(state="disabled")
 
     def _log_insert(self, ln):
         t, msg = ln
@@ -1795,6 +1877,27 @@ class App(tk.Tk):
         tk.Frame(b.inner, bg=CARD, height=px(6)).pack()
         r = row(b, "Restore the default macro library", "Replace everything with the macros Overclutch ships with.")
         Btn(r, "Restore originals", None, self._restore, "danger", small=True).pack(side="right")
+
+        label(body, "Activity", F["caps"], MUTED).pack(anchor="w", pady=(px(14), px(8)))
+        b = Box(body, fill=CARD, radius=6, pad=12)
+        b.pack(fill="x")
+        hr = tk.Frame(b.inner, bg=CARD)
+        hr.pack(fill="x", pady=(0, px(8)))
+        label(hr, "Macro runs, tests, recordings and game switches since the app started.", F["small"], DIM).pack(
+            side="left")
+        Btn(hr, "Clear", None, self._clear_log, "ghost", small=True).pack(side="right")
+        self.log_box = tk.Text(b.inner, bg=CARD, fg=TEXT, relief="flat", font=F["mono"], bd=0, height=12,
+                               wrap="word", highlightthickness=0, selectbackground=W.ACCENT_LINE, spacing1=px(2),
+                               spacing3=px(2), cursor="arrow")
+        self.log_box.pack(fill="x")
+        self.log_box.tag_configure("t", foreground=DIM)
+        self.log_box.tag_configure("run", foreground="#d7d9dd")
+        self.log_box.tag_configure("warn", foreground=WARN)
+        self.log_box.tag_configure("prof", foreground="#8fd1b4")
+        for ln in self.log_lines:
+            self._log_insert(ln)
+        self.log_box.see("end")
+        self.log_box.configure(state="disabled")
 
     def _setting(self, k, v):
         self.store.data["settings"][k] = v
@@ -2087,8 +2190,6 @@ class App(tk.Tk):
             if prev and prev[3] != st[3] and game_names:
                 self.log("Now in " + ", ".join(game_names) + " — its macros are live")
             self._last_st = st
-            self.pad_dot.delete("all")
-            self.pad_dot.create_oval(1, 1, px(9), px(9), fill=OK if pad is not None else WARN, outline="")
             self.pad_text.configure(text=f"{self.inputs.controller_label()} connected" if pad is not None
                                     else "No controller found")
             self.prof_text.configure(text=("Live: " + ", ".join(game_names)) if game_names else "Live: Global only",
@@ -2101,6 +2202,18 @@ class App(tk.Tk):
                 self.tray.set_tip(APP_NAME + " — " + ("active" if on else "paused"))
             except Exception:
                 pass
+        now = time.time()
+        if pad is not None:     # slow "breathing" dot while a controller is connected
+            self.pad_dot.itemconfigure(self.pad_oval, fill=mix(OK, "#1f4d38", (math.sin(now * 2.4) + 1) / 4))
+        else:
+            self.pad_dot.itemconfigure(self.pad_oval, fill=WARN)
+        new = {h for h in held - self._prev_held if h.startswith("gamepad_")}
+        self._prev_held = set(held)
+        if new:
+            self.press_text.configure(text=hotkey_text(sorted(new)[0]))
+            self._press_t = now
+        fade = min(1.0, max(0.0, (now - self._press_t - 0.6) / 0.6))
+        self.press_text.configure(fg=mix(W.ACCENT, CARD, fade))
         for p in list(self.live_pads):
             if p.winfo_exists():
                 p.update_state(held, self.inputs.stick_x, pad is not None)
@@ -2111,6 +2224,9 @@ class App(tk.Tk):
         for mid, c in self.cards.items():
             b = c["box"]
             if not b.winfo_exists():
+                continue
+            if c.get("kind") == "row":
+                self._animate_row(c, mid in active)
                 continue
             if mid in active:
                 b.set_outline(W.grad_at((math.sin(time.time() * 4) + 1) / 2), 2)
@@ -2260,10 +2376,13 @@ class App(tk.Tk):
 
 
 class NavItem(tk.Canvas):
+    """Sidebar entry. The accent bar grows in when it becomes active and the background fades on hover."""
+
     def __init__(self, parent, text, icon, command):
         super().__init__(parent, height=px(36), bg=SIDEBAR, highlightthickness=0, cursor="hand2")
         self.text, self.icon, self.command = text, icon, command
         self.active = self.hover = False
+        self.grow, self.glow = 0.0, 0.0
         self.bind("<Configure>", lambda e: self.draw())
         self.bind("<Enter>", lambda e: self._h(True))
         self.bind("<Leave>", lambda e: self._h(False))
@@ -2271,21 +2390,27 @@ class NavItem(tk.Canvas):
 
     def _h(self, v):
         self.hover = v
-        self.draw()
+        start = self.glow
+        W.tween(self, 4, lambda t: (setattr(self, "glow", start + ((1.0 if v else 0.0) - start) * t), self.draw()))
 
     def set_active(self, v):
-        self.active = v
-        self.draw()
+        was, self.active = self.active, v
+        if v and not was:
+            W.tween(self, 7, lambda t: (setattr(self, "grow", 1 - (1 - t) ** 3), self.draw()))
+        else:
+            self.grow = 1.0 if v else 0.0
+            self.draw()
 
     def draw(self):
         self.delete("all")
         w, h = self.winfo_width(), self.winfo_height()
         if self.active:
             rrect(self, 0, 0, w, h, px(5), fill=CARD_HI, outline="")
-            self.create_rectangle(0, px(10), px(3), h - px(10), fill=W.ACCENT, outline="")
-        elif self.hover:
-            rrect(self, 0, 0, w, h, px(5), fill="#18191c", outline="")
-        fg = TEXT if (self.active or self.hover) else MUTED
+            half = (h / 2 - px(10)) * self.grow
+            self.create_rectangle(0, h / 2 - half, px(3), h / 2 + half, fill=W.ACCENT, outline="")
+        elif self.glow > 0.02:
+            rrect(self, 0, 0, w, h, px(5), fill=mix(SIDEBAR, "#1a1b1e", self.glow), outline="")
+        fg = TEXT if self.active else mix(MUTED, TEXT, self.glow)
         self.create_text(px(20), h / 2 + 1, text=self.icon, fill=W.ACCENT if self.active else fg, font=F["icon"])
         self.create_text(px(44), h / 2, text=self.text, fill=fg, font=F["semi"], anchor="w")
 

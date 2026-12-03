@@ -5,7 +5,7 @@
   "macros": [
     {
       "id": "wall_dash_left_tight",
-      "name": "Wall Dash Left (Tight)",
+      "name": "Wall Dash Left",
       "type": "simple",
       "enabled": false,
       "hotkey": [],
@@ -73,7 +73,7 @@
     },
     {
       "id": "wall_dash_right_tight",
-      "name": "Wall Dash Right (Tight)",
+      "name": "Wall Dash Right",
       "type": "simple",
       "enabled": false,
       "hotkey": [],
